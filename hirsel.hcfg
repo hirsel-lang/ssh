@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/ssh",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.4.4",
     description: Some("OpenSSH public keys (RFC 4253, RFC 8709, authorized_keys lines, SHA256 fingerprints) and PROTOCOL.sshsig signatures verified for Ed25519 and security keys."),
     charge: ChargeV1,

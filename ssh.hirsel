@@ -58,9 +58,22 @@ pkg fn put_string(mut out: Bytes, b: Bytes) {
     list.append(mut out, b)
 }
 
+// Whether `point` is no Ed25519 key and no signature's R: not 32 bytes, y >= p, or one of
+// the eight small-order points. `ed25519.verify` checks [S]B = R + [k]A without the
+// cofactor, which a small-order A and R satisfy with S = 0 for every message. The check
+// is the one `std.jwt` applies to its Ed25519 keys.
+pkg fn refused_point(point: Bytes) -> bool {
+    let owned: Bytes = clone(point)
+    match std.jwt.ed25519_key(take owned) {
+        Ok(_) => false,
+        Error(_) => true,
+    }
+}
+
 /// Reads an OpenSSH public key blob (RFC 4253 section 6.6, RFC 8709 section 4). Ed25519
-/// and sk-ssh-ed25519 blobs are read exactly; any other well-named kind is
-/// `Unsupported(kind)` and the rest of its blob is not read. Alloc: the key.
+/// and sk-ssh-ed25519 blobs are read exactly, and a key that is a small-order point or
+/// has y >= p is `Malformed`; any other well-named kind is `Unsupported(kind)` and the
+/// rest of its blob is not read. Alloc: the key.
 pub fn parse_blob(blob: Bytes) -> Result[Key, KeyError] {
     let end = list.len(blob)
     if end > MAX_BLOB {
@@ -85,6 +98,9 @@ pub fn parse_blob(blob: Bytes) -> Result[Key, KeyError] {
         return Error(Malformed)
     }
     let key: Bytes = clone(list.slice(blob, pk.start, pk.end))
+    if refused_point(key) {
+        return Error(Malformed)
+    }
     if ed {
         if at != end {
             return Error(Malformed)
@@ -225,13 +241,13 @@ pub fn parse_lines(text: String) -> List[Result[Key, KeyError]] {
 
 /// Appends `k`'s OpenSSH blob to `out` and returns the bytes appended. An
 /// `Unsupported(kind)` key gives `Unsupported(kind)`; a key no blob encodes (a key that is
-/// not 32 bytes, an application holding a NUL) is `Malformed`. An error leaves `out` at
+/// not 32 bytes, a small-order point or y >= p, an application holding a NUL) is `Malformed`. An error leaves `out` at
 /// its entry length. Alloc: GROWTH of out.
 pub fn encode(k: Key, mut out: Bytes) -> Result[u64, KeyError] {
     let start = list.len(out)
     match view k {
         Ed25519(pk) => {
-            if list.len(pk) != 32 {
+            if refused_point(pk) {
                 return Error(Malformed)
             }
             put_string(mut out, string.as_bytes(ED25519))
@@ -239,7 +255,7 @@ pub fn encode(k: Key, mut out: Bytes) -> Result[u64, KeyError] {
         }
         SkEd25519(key: pk, application: application) => {
             let app = string.as_bytes(application)
-            if list.len(pk) != 32 || list.find_byte(app, 0, list.len(app), 0) != None || list.len(
+            if refused_point(pk) || list.find_byte(app, 0, list.len(app), 0) != None || list.len(
                 app) > MAX_BLOB {
                 return Error(Malformed)
             }

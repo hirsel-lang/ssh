@@ -210,6 +210,81 @@ fn type_mismatch() -> bool {
     ssh.parse_line(renamed) == Error(TypeMismatch)
 }
 
+// The eight points of small order on edwards25519 (the cofactor of RFC 8032 section 5.1),
+// in their canonical encodings and then the six non-canonical ones (x = 0 with the sign
+// bit set, y = p and y = p + 1), as "Taming the many EdDSAs" (Chalkias, Garillot,
+// Nikolaenko, SSR 2020) lists them. The first is the identity; the rest have order 2, 4,
+// 4, 8, 8, 8 and 8.
+fn small_order_points() -> List[Bytes] {
+    let mut points: List[Bytes] = list.new()
+    list.push(mut points, hex_bytes(
+        "0100000000000000000000000000000000000000000000000000000000000000"))
+    list.push(mut points, hex_bytes(
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    list.push(mut points, hex_bytes(
+        "0000000000000000000000000000000000000000000000000000000000000000"))
+    list.push(mut points, hex_bytes(
+        "0000000000000000000000000000000000000000000000000000000000000080"))
+    list.push(mut points, hex_bytes(
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"))
+    list.push(mut points, hex_bytes(
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"))
+    list.push(mut points, hex_bytes(
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"))
+    list.push(mut points, hex_bytes(
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"))
+    list.push(mut points, hex_bytes(
+        "0100000000000000000000000000000000000000000000000000000000000080"))
+    list.push(mut points, hex_bytes(
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+    list.push(mut points, hex_bytes(
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    list.push(mut points, hex_bytes(
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+    list.push(mut points, hex_bytes(
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    list.push(mut points, hex_bytes(
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+    points
+}
+
+// RFC 8709 section 4's blob for `point`.
+fn ed_key_blob(point: Bytes) -> Bytes {
+    let mut b = hex_bytes("0000000b7373682d65643235353139")
+    put(mut b, point)
+    b
+}
+
+// PROTOCOL.u2f's blob for `point` under the application "ssh:".
+fn sk_key_blob(point: Bytes) -> Bytes {
+    let mut b = hex_bytes("0000001a736b2d7373682d65643235353139406f70656e7373682e636f6d")
+    put(mut b, point)
+    put(mut b, b"ssh:")
+    b
+}
+
+// SK7: catches a small-order point read as a key. `ed25519.verify` has no cofactor, so
+// such a key verifies a signature anyone can write.
+@test
+fn sk7_small_order_keys() -> Result[(), ()] {
+    holds(small_order_keys())
+}
+
+fn small_order_keys() -> bool {
+    for point in small_order_points() {
+        let ed: Bytes = clone(point)
+        let sk: Bytes = clone(point)
+        let mut out: Bytes = list.new()
+        if ssh.parse_blob(ed_key_blob(point)) != Error(Malformed) || ssh.parse_blob(sk_key_blob(
+            point)) != Error(Malformed) || ssh.encode(Ed25519(take ed), mut out) != Error(
+            Malformed) || ssh.encode(SkEd25519(key: take sk, application: "ssh:"), mut out) !=
+            Error(Malformed) || list.len(out) != 0 {
+            return false
+        }
+    }
+    true
+}
+
 type SigRow {
     sig: String,
     line: String,
@@ -379,11 +454,83 @@ fn strict_blobs() -> bool {
     let pad = list.len(armored) - 31
     assert(armored[pad] == b'c' && armored[pad + 1] == b'=')
     armored[pad] = b'd'
-    blob_verdict(b) == "Ok" && blob_verdict(assemble(1, key, b"", b"sha512", sig)) == "Ok" &&
-        blob_verdict(assemble(0, key, b"", b"sha512", sig)) == "Version" && blob_verdict(assemble(2,
-        key, b"", b"sha512", sig)) == "Version" && blob_verdict(assemble(1, key, b"x", b"sha512",
-        sig)) == "Malformed" && blob_verdict(trailing) == "Malformed" && blob_verdict(assemble(1,
-        key, b"", b"sha512", short_sig)) == "Malformed" && blob_verdict(assemble(1, sk_key, b"",
-        b"sha512", sig)) == "Malformed" && blob_verdict(assemble(1, key, b"", b"sha1", sig)) ==
-        "Hash" && blob_verdict(armored) == "Malformed"
+    // RFC 8032 section 5.1.7 refuses S >= L. S + L names the same scalar, and S < L < 2^252
+    // keeps the sum in 32 bytes.
+    let order = hex_bytes("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+    let mut high_s: Bytes = clone(b)
+    let mut carry = 0u64
+    let mut i = 0u64
+    while i < 32 {
+        let s: u64 = int.widen(high_s[142 + i])
+        let l: u64 = int.widen(order[i])
+        let low: u8 = int.narrow((s + l + carry) % 256)
+        high_s[142 + i] = low
+        carry = (s + l + carry) / 256
+        i += 1
+    }
+    assert(carry == 0)
+    blob_verdict(high_s) == "BadSignature" && blob_verdict(b) == "Ok" && blob_verdict(assemble(1,
+        key, b"", b"sha512", sig)) == "Ok" && blob_verdict(assemble(0, key, b"", b"sha512", sig)) ==
+        "Version" && blob_verdict(assemble(2, key, b"", b"sha512", sig)) == "Version" &&
+        blob_verdict(assemble(1, key, b"x", b"sha512", sig)) == "Malformed" && blob_verdict(
+        trailing) == "Malformed" && blob_verdict(assemble(1, key, b"", b"sha512", short_sig)) ==
+        "Malformed" && blob_verdict(assemble(1, sk_key, b"", b"sha512", sig)) == "Malformed" &&
+        blob_verdict(assemble(1, key, b"", b"sha1", sig)) == "Hash" && blob_verdict(armored) ==
+        "Malformed"
+}
+
+fn ed_signature(r: Bytes, s: Bytes) -> Bytes {
+    let mut rs: Bytes = clone(r)
+    list.append(mut rs, s)
+    let mut field = hex_bytes("0000000b7373682d65643235353139")
+    put(mut field, rs)
+    field
+}
+
+fn hand_built(take key: ssh.Key, kind: String, take rs: Bytes, sk: Option[sig.SkFields]) -> String {
+    let made = sig.Sshsig(key: take key, namespace: "file", hash: Sha512, sig_kind: clone(kind),
+        sig: take rs, sk: sk)
+    verdict(sig.verify(made, "file", string.as_bytes(MSG)))
+}
+
+// SS7: catches a forgery through torsion. The identity as key and as R with S = 0
+// satisfies [S]B = R + [k]A for every message (the exploit of audit S11-F1), in a parsed
+// blob and in a hand-built `Sshsig`, for both key kinds. The last case has a key that is
+// no small-order point and still verifies a small-order R: A = [a]B + T, with a the
+// SHA-256 of "hirsel.ai/ssh SS7 mixed-order key" read little-endian mod L and T the
+// order-8 point c717..037a; R = 00..00 has order 4 and S = k * a mod L, where k is
+// SHA-512(R, A, signed data) mod L and R + [k]T is the identity. Python integers checked
+// that equation; this module made none of it.
+@test
+fn ss7_no_torsion_forgery() -> Result[(), ()] {
+    holds(no_torsion_forgery())
+}
+
+fn no_torsion_forgery() -> bool {
+    let identity = hex_bytes("0100000000000000000000000000000000000000000000000000000000000000")
+    let zero: Bytes = list.new()
+    let mut zero_s: Bytes = take zero
+    list.fill(mut zero_s, 32, 0)
+    let forged = ed_signature(identity, zero_s)
+    let mut sk_forged = hex_bytes("0000001a736b2d7373682d65643235353139406f70656e7373682e636f6d")
+    list.append(mut sk_forged, list.slice(forged, 15, 83))
+    list.append(mut sk_forged, hex_bytes("0100000000"))
+    let rs = list.slice(forged, 19, 83)
+    let ed_key: Bytes = clone(identity)
+    let sk_key: Bytes = clone(identity)
+    let ed_rs: Bytes = clone(rs)
+    let sk_rs: Bytes = clone(rs)
+    let mixed = hex_bytes("58a6799e884d213b8074749a0207247a7c06de8114cdff9e6ca403baed997bc8")
+    let mixed_sig = ed_signature(zero_s, hex_bytes(
+        "6cf1081f55ba37ba940cefb48405d0d4cc603373c8c3184f532c33a00bd6bc06"))
+    let small_r = match sig.parse(assemble(1, ed_key_blob(mixed), b"", b"sha512", mixed_sig)) {
+        Ok(s) => verdict(sig.verify(s, "file", b"small-order R 0")),
+        Error(e) => verdict(Error(e)),
+    }
+    blob_verdict(assemble(1, ed_key_blob(identity), b"", b"sha512", forged)) == "Key" &&
+        blob_verdict(assemble(1, sk_key_blob(identity), b"", b"sha512", sk_forged)) == "Key" &&
+        hand_built(Ed25519(take ed_key), "ssh-ed25519", take ed_rs, None) == "Malformed" &&
+        hand_built(SkEd25519(key: take sk_key, application: "ssh:"), "sk-ssh-ed25519@openssh.com",
+        take sk_rs, Some(sig.SkFields(flags: 1, counter: 0))) == "Malformed" && small_r ==
+        "Malformed"
 }

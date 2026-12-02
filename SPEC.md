@@ -48,6 +48,12 @@ RSA, DSA or ECDSA verifier could take.
    printable ASCII, at most 64 bytes ([RFC 4251 §6](https://www.rfc-editor.org/rfc/rfc4251#section-6)),
    and the rest of that blob is not parsed. So `encode` of a parsed `Ed25519` or
    `SkEd25519` key gives the input blob byte for byte.
+   An Ed25519 key, in either kind, that is one of the eight small-order points or whose
+   y is not below p ([RFC 8032 §5.1.3](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.3))
+   is `Malformed`. `ed25519.verify` checks `[S]B = R + [k]A` without the cofactor, and a
+   small-order `A` satisfies it with a small-order `R` and `S = 0` for every message, so
+   such a key would verify a signature anyone can write. The check is the one `std.jwt`
+   applies to its Ed25519 keys.
 2. **Lines.** `parse_line` reads `type SP base64 [SP comment]`, with one or more spaces or
    tabs as each separator, at most `MAX_LINE` bytes (`TooLarge`). The base64 is the
    standard padded alphabet with zero trailing bits ([`std.base64`](https://github.com/hirsel-lang/hirsel/blob/main/core/std/api/base64.md)); anything else is
@@ -69,7 +75,8 @@ RSA, DSA or ECDSA verifier could take.
    the SHA-256 of `encode(k)`, the form `ssh-keygen -l` prints. An `Unsupported` key gives
    `Unsupported(kind)`, since its fields were never read. `encode` of an `Unsupported`
    key gives the same. A hand-built `Key` that no blob encodes (a key other than 32 bytes,
-   an application holding a NUL byte) gives `Malformed`.
+   a key invariant 1 refuses as a point, an application holding a NUL byte) gives
+   `Malformed`.
 
 `encode` and `fingerprint` append to `out` and return the bytes appended. An error leaves
 `out` at its entry length.
@@ -91,6 +98,7 @@ Cases sit in [`laws.hirsel`](laws.hirsel), with the signature cases.
 | **SK4** lines stand alone | one bad line ending the list, so a later key is never seen | `parse_lines` of a table `.pub` line, a line with a corrupted base64 byte, a comment, an `ssh-rsa` line and a second `.pub` line gives, in order, the first key, `Malformed`, `Unsupported("ssh-rsa")` and the second key. |
 | **SK5** options refused | an options prefix stripped and the key returned | A table line prefixed with `restrict ` and one with `from="10.0.0.1" ` give `Options`; the same line without them parses. |
 | **SK6** type mismatch | a line's type name trusted over the blob's | An `ssh-ed25519` blob under an `ssh-rsa` line name gives `TypeMismatch`. |
+| **SK7** small-order keys | a small-order point read as a key, which verifies a signature anyone can write | The eight small-order points and their six non-canonical encodings, as "Taming the many EdDSAs" (Chalkias, Garillot, Nikolaenko, SSR 2020) lists them, each as an `ssh-ed25519` and an `sk-ssh-ed25519@openssh.com` blob give `Malformed` from `parse_blob`, and as a hand-built key give `Malformed` from `encode` with `out` unchanged. |
 
 ### Open items
 
@@ -163,7 +171,11 @@ of the blob in lines, LF, and `-----END SSH SIGNATURE-----`, with one optional f
 4. **What is verified.** For `Ed25519`, `ed25519.verify(pk, signed_data(namespace, hash,
    msg), sig)`. For `SkEd25519`, `ed25519.verify` over `SHA256(application) ‖ flags ‖
    counter ‖ SHA256(signed_data(…))`, flags one byte and counter big-endian. A false
-   verdict is `BadSignature`.
+   verdict is `BadSignature`, which includes a signature whose `S` is not below the group
+   order `L` ([RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7)).
+   Before that, a key or a signature's `R` (its first 32 bytes) that
+   [key invariant 1](#invariants) refuses as a point is `Malformed`, in a hand-built
+   `Sshsig` too: a key of mixed order verifies a small-order `R` it never signed.
 5. **Policy is the caller's.** `verify` returns the key and, for a security key, its
    signed `flags` and `counter` in `Verified.sk`. It applies no user-presence, user-
    verification or counter policy: a caller that requires a touch checks
@@ -201,9 +213,10 @@ message. The RSA and ECDSA rows hold signatures that `ssh-keygen` made with thos
 | **SS1** table verifies | a wrong signed-data layout, hash or sk framing | Each Ed25519 and sk row's signature, parsed, verifies under its namespace and message, and `Verified.key` equals `parse_line` of the row's key line. For an sk row, `Verified.sk` holds the flags and counter `ssh-keygen -Y verify` reported. |
 | **SS2** exact binding | a namespace matched by prefix or case, or a message not bound | Each row under its namespace with one byte appended, with one letter's case changed, and under the empty namespace gives `Namespace`. Its message with one byte changed gives `BadSignature`. |
 | **SS3** refused kinds | an RSA or ECDSA signature verified or passed through | The `ssh-rsa` and `ecdsa-sha2-nistp256` rows parse and give `Unsupported` with that kind from `verify`. |
-| **SS4** strict blobs | a malleable blob read as the same signature | From one table row: version 0 and 2 give `Version`; a non-empty reserved field, a trailing byte, a 63-byte signature and a key/signature type mismatch give `Malformed`; `sha1` gives `Hash`; armored text with a corrupted padding bit gives `Malformed`. |
+| **SS4** strict blobs | a malleable blob read as the same signature | From one table row: version 0 and 2 give `Version`; a non-empty reserved field, a trailing byte, a 63-byte signature and a key/signature type mismatch give `Malformed`; `sha1` gives `Hash`; armored text with a corrupted padding bit gives `Malformed`; the row's `S` with `L` added (RFC 8032 §5.1.7) gives `BadSignature`. |
 | **SS5** sign round trip | an armored form or signed data `ssh-keygen` rejects | `sign` with the table's Ed25519 key, sealed under `sign(ed25519)`, gives the row's armored signature byte for byte (Ed25519 is deterministic, and the row uses `sha512`), so `ssh-keygen -Y verify` accepted that output. |
 | **SS6** CLI differential | the CLI signer and `ssh.sig` disagreeing on the format | The Rust CLI's ssh-agent signer signs a message under a namespace and the blob verifies under `ssh.sig`. The case sits in the Hirsel CLI's signer tests. |
+| **SS7** no torsion forgery | a signature anyone can write verifying through a small-order point | The identity as key and as `R` with `S = 0`, which satisfies the cofactorless equation for every message, gives `Key(Malformed)` from `parse` for both key kinds and `Malformed` from `verify` of a hand-built `Sshsig`. A key of mixed order (`[a]B` plus an order-8 point) with the order-4 point `00…00` as `R` and `S = k·a mod L`, a triple Python integers checked against `[S]B = R + [k]A`, parses and gives `Malformed` from `verify`. |
 
 ### Open items
 

@@ -263,8 +263,7 @@ fn sk_key_blob(point: Bytes) -> Bytes {
     b
 }
 
-// SK7: catches a small-order point read as a key. `ed25519.verify` has no cofactor, so
-// such a key verifies a signature anyone can write.
+// SK7: catches small-order points accepted by the public key parser or writer.
 @test
 fn sk7_small_order_keys() -> Result[(), ()] {
     holds(small_order_keys())
@@ -529,8 +528,8 @@ fn no_torsion_forgery() -> bool {
     }
     blob_verdict(assemble(1, ed_key_blob(identity), b"", b"sha512", forged)) == "Key" &&
         blob_verdict(assemble(1, sk_key_blob(identity), b"", b"sha512", sk_forged)) == "Key" &&
-        hand_built(Ed25519(take ed_key), "ssh-ed25519", take ed_rs, None) == "Malformed" &&
+        hand_built(Ed25519(take ed_key), "ssh-ed25519", take ed_rs, None) == "BadSignature" &&
         hand_built(SkEd25519(key: take sk_key, application: "ssh:"), "sk-ssh-ed25519@openssh.com",
-        take sk_rs, Some(sig.SkFields(flags: 1, counter: 0))) == "Malformed" && small_r ==
-        "Malformed"
+        take sk_rs, Some(sig.SkFields(flags: 1, counter: 0))) == "BadSignature" && small_r ==
+        "BadSignature"
 }

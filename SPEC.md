@@ -170,10 +170,10 @@ of the blob in lines, LF, and `-----END SSH SIGNATURE-----`, with one optional f
    msg), sig)`. For `SkEd25519`, `ed25519.verify` over `SHA256(application) ‖ flags ‖
    counter ‖ SHA256(signed_data(…))`, flags one byte and counter big-endian. A false
    verdict is `BadSignature`, which includes a signature whose `S` is not below the group
-   order `L` ([RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7)).
-   Before that, a key or a signature's `R` (its first 32 bytes) that
-   [key invariant 1](#invariants) refuses as a point is `Malformed`, in a hand-built
-   `Sshsig` too: a key of mixed order verifies a small-order `R` it never signed.
+   order `L` ([RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7))
+   or whose key or `R` is small-order or noncanonical. Verification also applies to
+   hand-built `Sshsig` values. Key and signature fields with the wrong length are
+   `Malformed`.
 5. **Policy is the caller's.** `verify` returns the key and, for a security key, its
    signed `flags` and `counter` in `Verified.sk`. It applies no user-presence, user-
    verification or counter policy: a caller that requires a touch checks
@@ -214,7 +214,7 @@ message. The RSA and ECDSA rows hold signatures that `ssh-keygen` made with thos
 | **SS4** strict blobs | a malleable blob read as the same signature | From one table row: version 0 and 2 give `Version`; a non-empty reserved field, a trailing byte, a 63-byte signature and a key/signature type mismatch give `Malformed`; `sha1` gives `Hash`; armored text with a corrupted padding bit gives `Malformed`; the row's `S` with `L` added (RFC 8032 §5.1.7) gives `BadSignature`. |
 | **SS5** sign round trip | an armored form or signed data `ssh-keygen` rejects | `sign` with the table's Ed25519 key, sealed under `sign(ed25519)`, gives the row's armored signature byte for byte (Ed25519 is deterministic, and the row uses `sha512`), so `ssh-keygen -Y verify` accepted that output. |
 | **SS6** CLI differential | the CLI signer and `ssh.sig` disagreeing on the format | The Rust CLI's ssh-agent signer signs a message under a namespace and the blob verifies under `ssh.sig`. The case sits in the Hirsel CLI's signer tests. |
-| **SS7** no torsion forgery | a signature anyone can write verifying through a small-order point | The identity as key and as `R` with `S = 0`, which satisfies the cofactorless equation for every message, gives `Key(Malformed)` from `parse` for both key kinds and `Malformed` from `verify` of a hand-built `Sshsig`. A key of mixed order (`[a]B` plus an order-8 point) with the order-4 point `00…00` as `R` and `S = k·a mod L`, a triple Python integers checked against `[S]B = R + [k]A`, parses and gives `Malformed` from `verify`. |
+| **SS7** no torsion forgery | a signature anyone can write verifying through a small-order point | The identity as key and as `R` with `S = 0`, which satisfies the cofactorless equation for every message, gives `Key(Malformed)` from `parse` for both key kinds and `BadSignature` from `verify` of a hand-built `Sshsig`. A key of mixed order (`[a]B` plus an order-8 point) with the order-4 point `00…00` as `R` and `S = k·a mod L`, a triple Python integers checked against `[S]B = R + [k]A`, parses and gives `BadSignature` from `verify`. |
 
 ### Open items
 

@@ -233,8 +233,8 @@ pub fn parse(armored_or_binary: Bytes) -> Result[Sshsig, SshsigError] {
 }
 
 /// Verifies `sig` over `msg` under exactly `namespace`. An unsupported key is
-/// `Unsupported(kind)` before any hash is taken. A key or a signature's R that is a
-/// small-order point or has y >= p is `Malformed`. Applies no flag or counter policy.
+/// `Unsupported(kind)` before any hash is taken. Weak keys and signature points
+/// rejected by core Ed25519 give `BadSignature`. Applies no flag or counter policy.
 /// Alloc: the signed data and the result's key.
 pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, SshsigError] {
     match view sig.key {
@@ -244,14 +244,13 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
     if string.byte_len(namespace) == 0 || namespace != sig.namespace {
         return Error(Namespace)
     }
-    if !kind_matches(sig.key, sig.sig_kind) || list.len(sig.sig) != 64 || ed25519.weak_point(
-        list.slice(sig.sig, 0, 32)) {
+    if !kind_matches(sig.key, sig.sig_kind) || list.len(sig.sig) != 64 {
         return Error(Malformed)
     }
     let data = signed_data(namespace, sig.hash, msg)
     let good = match view sig.key {
         Ed25519(pk) => {
-            if sig.sk != None || ed25519.weak_point(pk) {
+            if sig.sk != None || list.len(pk) != 32 {
                 return Error(Malformed)
             }
             ed25519.verify(pk, data, sig.sig)
@@ -260,7 +259,7 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
             let Some(fields) = sig.sk else {
                 return Error(Malformed)
             }
-            if ed25519.weak_point(pk) {
+            if list.len(pk) != 32 {
                 return Error(Malformed)
             }
             let mut signed: Bytes = list.new()

@@ -29,19 +29,11 @@ pkg type Field {
 }
 
 // An RFC 4251 section 5 `string`: a big-endian uint32 length and that many bytes.
-pkg fn string_field(b: Bytes, mut at: u64, end: u64) -> Result[Field, ()] {
-    if end - at < 4 {
-        return Error(())
-    }
-    let len: u32 = list.word_be(b, at)
-    let n: u64 = int.widen(len)
-    at += 4
-    if n > end - at {
-        return Error(())
-    }
-    let start = at
-    at += n
-    Ok(Field(start: start, end: at))
+pkg fn string_field(mut reader: bitpack.Cursor) -> Result[Field, ()] {
+    let len: u32 = bitpack.take_be(mut reader) ?=> |_| ()
+    let start = bitpack.position(reader)
+    let _ = bitpack.take_bytes(mut reader, int.widen(len)) ?=> |_| ()
+    Ok(Field(start: start, end: bitpack.position(reader)))
 }
 
 // RFC 4251 section 6: a non-empty name of printable US-ASCII, at most 64 bytes.
@@ -73,8 +65,8 @@ pub fn parse_blob(blob: Bytes) -> Result[Key, KeyError] {
     if end > MAX_BLOB {
         return Error(TooLarge)
     }
-    let mut at = 0u64
-    let name = string_field(blob, mut at, end) ?=> |_| Malformed
+    let mut reader = bitpack.cursor(blob, 0, end) ?=> |_| Malformed
+    let name = string_field(mut reader) ?=> |_| Malformed
     let kind = list.slice(blob, name.start, name.end)
     let ed = kind == string.as_bytes(ED25519)
     let sk = kind == string.as_bytes(SK_ED25519)
@@ -87,19 +79,19 @@ pub fn parse_blob(blob: Bytes) -> Result[Key, KeyError] {
         }
         return Ok(Unsupported(kind: clone(text)))
     }
-    let pk = string_field(blob, mut at, end) ?=> |_| Malformed
+    let pk = string_field(mut reader) ?=> |_| Malformed
     let key = list.slice(blob, pk.start, pk.end)
     if ed25519.weak_point(key) {
         return Error(Malformed)
     }
     if ed {
-        if at != end {
+        if bitpack.position(reader) != end {
             return Error(Malformed)
         }
         return Ok(Ed25519(clone(key)))
     }
-    let app = string_field(blob, mut at, end) ?=> |_| Malformed
-    if at != end {
+    let app = string_field(mut reader) ?=> |_| Malformed
+    if bitpack.position(reader) != end {
         return Error(Malformed)
     }
     let raw = list.slice(blob, app.start, app.end)
@@ -162,8 +154,8 @@ fn key_at(b: Bytes, from: u64) -> Result[Key, KeyError] {
         return Error(Malformed)
     }
     let key = parse_blob(blob)?
-    let mut name_at = 0u64
-    let name = string_field(blob, mut name_at, list.len(blob)) ?=> |_| Malformed
+    let mut reader = bitpack.cursor(blob, 0, list.len(blob)) ?=> |_| Malformed
+    let name = string_field(mut reader) ?=> |_| Malformed
     if list.slice(blob, name.start, name.end) != list.slice(b, from, type_end) {
         return Error(TypeMismatch)
     }

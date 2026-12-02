@@ -123,8 +123,8 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
     Ok(blob)
 }
 
-fn field(b: Bytes, mut at: u64, end: u64) -> Result[ssh.Field, SshsigError] {
-    Ok(ssh.string_field(b, mut at, end) ?=> |_| Malformed)
+fn field(mut reader: bitpack.Cursor) -> Result[ssh.Field, SshsigError] {
+    Ok(ssh.string_field(mut reader) ?=> |_| Malformed)
 }
 
 // The signature field: its type name, then the 64-byte Ed25519 signature and, for a
@@ -132,8 +132,8 @@ fn field(b: Bytes, mut at: u64, end: u64) -> Result[ssh.Field, SshsigError] {
 // kept unread after its type name.
 fn signature(b: Bytes, f: ssh.Field, key: ssh.Key) -> Result[(String, Bytes, Option[SkFields]),
     SshsigError] {
-    let mut at = f.start
-    let name = field(b, mut at, f.end)?
+    let mut reader = bitpack.cursor(b, f.start, f.end) ?=> |_| Malformed
+    let name = field(mut reader)?
     let kind = list.slice(b, name.start, name.end)
     let Some(text) = string.view_utf8(kind) else {
         return Error(Malformed)
@@ -147,28 +147,25 @@ fn signature(b: Bytes, f: ssh.Field, key: ssh.Key) -> Result[(String, Bytes, Opt
         if !ssh.algorithm_name(kind) {
             return Error(Malformed)
         }
-        return Ok((take sig_kind, clone(list.slice(b, at, f.end)), None))
+        return Ok((take sig_kind, clone(list.slice(b, bitpack.position(reader), f.end)), None))
     }
     if !kind_matches(key, sig_kind) {
         return Error(Malformed)
     }
-    let raw = field(b, mut at, f.end)?
+    let raw = field(mut reader)?
     if raw.end - raw.start != 64 {
         return Error(Malformed)
     }
     let sig: Bytes = clone(list.slice(b, raw.start, raw.end))
     let sk = match view key {
         SkEd25519(key: _, application: _) => {
-            if f.end - at != 5 {
-                return Error(Malformed)
-            }
-            let counter: u32 = list.word_be(b, at + 1)
-            at += 5
-            Some(SkFields(flags: b[at - 5], counter: counter))
+            let flags: u8 = bitpack.take_be(mut reader) ?=> |_| Malformed
+            let counter: u32 = bitpack.take_be(mut reader) ?=> |_| Malformed
+            Some(SkFields(flags: flags, counter: counter))
         }
         _ => None,
     }
-    if at != f.end {
+    if bitpack.position(reader) != f.end {
         return Error(Malformed)
     }
     Ok((take sig_kind, take sig, sk))
@@ -187,21 +184,24 @@ fn parse_blob(b: Bytes) -> Result[Sshsig, SshsigError] {
     if end > MAX_SIG {
         return Error(TooLarge)
     }
-    if end < 10 || list.slice(b, 0, 6) != string.as_bytes(MAGIC) {
-        return Error(Malformed)
+    let mut reader = bitpack.cursor(b, 0, end) ?=> |_| Malformed
+    {
+        let magic = bitpack.take_bytes(mut reader, 6) ?=> |_| Malformed
+        if magic != string.as_bytes(MAGIC) {
+            return Error(Malformed)
+        }
     }
-    let version: u32 = list.word_be(b, 6)
+    let version: u32 = bitpack.take_be(mut reader) ?=> |_| Malformed
     if version != 1 {
         return Error(Version)
     }
-    let mut at = 10u64
-    let pk = field(b, mut at, end)?
+    let pk = field(mut reader)?
     let key = ssh.parse_blob(list.slice(b, pk.start, pk.end)) ?=> Key
-    let ns = field(b, mut at, end)?
-    let reserved = field(b, mut at, end)?
-    let hash_field = field(b, mut at, end)?
-    let sig_field = field(b, mut at, end)?
-    if at != end || ns.start == ns.end || reserved.start != reserved.end {
+    let ns = field(mut reader)?
+    let reserved = field(mut reader)?
+    let hash_field = field(mut reader)?
+    let sig_field = field(mut reader)?
+    if bitpack.position(reader) != end || ns.start == ns.end || reserved.start != reserved.end {
         return Error(Malformed)
     }
     let Some(namespace) = string.view_utf8(list.slice(b, ns.start, ns.end)) else {

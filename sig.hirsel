@@ -25,8 +25,16 @@ pub type Verified: send {
     sk: Option[SkFields]
 }
 
-pub type SshsigError: send = Malformed | TooLarge | Version | Hash | Namespace | Unsupported(
-    kind: String) | BadSignature | Key(ssh.KeyError) | Sign(KeyError)
+pub type SshsigError: send =
+    Malformed
+    | TooLarge
+    | Version
+    | Hash
+    | Namespace
+    | Unsupported(kind: String)
+    | BadSignature
+    | Key(ssh.KeyError)
+    | Sign(KeyError)
 
 /// Longest signature blob read, in bytes.
 pub const MAX_SIG: u64 = 16384
@@ -84,8 +92,9 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
             1
         }
         let start = at
-        while at < n && text[at] != b'\n' && text[at] != b'\r' {
-            at += 1
+        at = match std.list.find_byte2(text, start, n, b'\n', b'\r') {
+            Some(end) => end,
+            None => n,
         }
         let line = list.slice(text, start, at)
         if line == string.as_bytes(END) {
@@ -94,10 +103,8 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
         if start == at {
             return Error(Malformed)
         }
-        for c in line {
-            if !base64_digit(c) {
-                return Error(Malformed)
-            }
+        if !std.list.all(line, base64_digit) {
+            return Error(Malformed)
         }
         if list.len(digits) + list.len(line) > (MAX_SIG + 2) / 3 * 4 {
             return Error(TooLarge)
@@ -217,9 +224,7 @@ fn parse_blob(b: Bytes) -> Result[Sshsig, SshsigError] {
 /// binary blob otherwise. Version 0, a non-empty reserved field and any byte no signer
 /// writes are refused. Alloc: the decoded blob and the signature's fields.
 pub fn parse(armored_or_binary: Bytes) -> Result[Sshsig, SshsigError] {
-    let n = list.len(armored_or_binary)
-    let header = string.as_bytes(BEGIN)
-    if n >= list.len(header) && list.slice(armored_or_binary, 0, list.len(header)) == header {
+    if std.list.starts_with(armored_or_binary, string.as_bytes(BEGIN)) {
         let blob = dearmor(armored_or_binary)?
         parse_blob(blob)
     } else {
@@ -239,14 +244,14 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
     if string.byte_len(namespace) == 0 || namespace != sig.namespace {
         return Error(Namespace)
     }
-    if !kind_matches(sig.key, sig.sig_kind) || list.len(sig.sig) != 64 || ssh.refused_point(
+    if !kind_matches(sig.key, sig.sig_kind) || list.len(sig.sig) != 64 || ed25519.weak_point(
         list.slice(sig.sig, 0, 32)) {
         return Error(Malformed)
     }
     let data = signed_data(namespace, sig.hash, msg)
     let good = match view sig.key {
         Ed25519(pk) => {
-            if sig.sk != None || ssh.refused_point(pk) {
+            if sig.sk != None || ed25519.weak_point(pk) {
                 return Error(Malformed)
             }
             ed25519.verify(pk, data, sig.sig)
@@ -255,7 +260,7 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
             let Some(fields) = sig.sk else {
                 return Error(Malformed)
             }
-            if ssh.refused_point(pk) {
+            if ed25519.weak_point(pk) {
                 return Error(Malformed)
             }
             let mut signed: Bytes = list.new()

@@ -50,10 +50,8 @@ RSA, DSA or ECDSA verifier could take.
    `SkEd25519` key gives the input blob byte for byte.
    An Ed25519 key, in either kind, that is one of the eight small-order points or whose
    y is not below p ([RFC 8032 §5.1.3](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.3))
-   is `Malformed`. `ed25519.verify` checks `[S]B = R + [k]A` without the cofactor, and a
-   small-order `A` satisfies it with a small-order `R` and `S = 0` for every message, so
-   such a key would verify a signature anyone can write. The check is the one `std.jwt`
-   applies to its Ed25519 keys.
+   is `Malformed`. The package uses core's `ed25519.weak_point` to apply the same
+   rejection at parsing and encoding that core applies at verification.
 2. **Lines.** `parse_line` reads `type SP base64 [SP comment]`, with one or more spaces or
    tabs as each separator, at most `MAX_LINE` bytes (`TooLarge`). The base64 is the
    standard padded alphabet with zero trailing bits ([`std.base64`](https://github.com/hirsel-lang/hirsel/blob/main/core/std/api/base64.md)); anything else is

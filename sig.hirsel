@@ -263,8 +263,8 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
                 return Error(Malformed)
             }
             let mut signed: Bytes = list.new()
-            list.append(mut signed, bytebuf.view_inline(sha256.hash(string.as_bytes(application)),
-                0, 32))
+            list.append(mut signed,
+                bytebuf.view_inline(sha256.hash(string.as_bytes(application)), 0, 32))
             list.push(mut signed, fields.flags)
             list.put_word_be(mut signed, fields.counter)
             list.append(mut signed, bytebuf.view_inline(sha256.hash(data), 0, 32))

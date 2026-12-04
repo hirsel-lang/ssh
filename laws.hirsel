@@ -81,15 +81,15 @@ fn hex_bytes(text: String) -> Bytes {
 
 fn key_rows() -> List[KeyRow] {
     let mut rows: List[KeyRow] = list.new()
-    list.push(mut rows, KeyRow(line: ED_LINE, key: Ed25519(hex_bytes(
-        "ae6842f8287a96eb0ab0710b38f7dd3e3c96c36b7571bc2b59055dd965153c6f")),
+    list.push(mut rows, KeyRow(line: ED_LINE,
+        key: Ed25519(hex_bytes("ae6842f8287a96eb0ab0710b38f7dd3e3c96c36b7571bc2b59055dd965153c6f")),
         fingerprint: "SHA256:HamYg5jM4Ua+P3UdIu2xF2k0VXEFrKvWBkW9oM+KlDU"))
-    list.push(mut rows, KeyRow(line: EDSK_LINE, key: SkEd25519(key: hex_bytes(
-        "d292358f872362b09e62a569b7bbc9262686f37e4ad325d0ffeb602f972edcbb"), application: "ssh:"),
-        fingerprint: "SHA256:dyCkk0adKYjMKs4X7HnPzOdiy2vyJI3pdDOvYYvK7cs"))
-    list.push(mut rows, KeyRow(line: EDSK0_LINE, key: SkEd25519(key: hex_bytes(
-        "c74abae062b213558bfa12e38a5271de09e0a518c7239f91d1bf83f6033b06cd"), application: "ssh:"),
-        fingerprint: "SHA256:Ij9PjhPBwuicSYL/WKlsWK3xOcwhUI93DlKtNzyYE5I"))
+    list.push(mut rows, KeyRow(line: EDSK_LINE, key: SkEd25519(
+        key: hex_bytes("d292358f872362b09e62a569b7bbc9262686f37e4ad325d0ffeb602f972edcbb"),
+        application: "ssh:"), fingerprint: "SHA256:dyCkk0adKYjMKs4X7HnPzOdiy2vyJI3pdDOvYYvK7cs"))
+    list.push(mut rows, KeyRow(line: EDSK0_LINE, key: SkEd25519(
+        key: hex_bytes("c74abae062b213558bfa12e38a5271de09e0a518c7239f91d1bf83f6033b06cd"),
+        application: "ssh:"), fingerprint: "SHA256:Ij9PjhPBwuicSYL/WKlsWK3xOcwhUI93DlKtNzyYE5I"))
     rows
 }
 
@@ -217,34 +217,34 @@ fn type_mismatch() -> bool {
 // 4, 8, 8, 8 and 8.
 fn small_order_points() -> List[Bytes] {
     let mut points: List[Bytes] = list.new()
-    list.push(mut points, hex_bytes(
-        "0100000000000000000000000000000000000000000000000000000000000000"))
-    list.push(mut points, hex_bytes(
-        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
-    list.push(mut points, hex_bytes(
-        "0000000000000000000000000000000000000000000000000000000000000000"))
-    list.push(mut points, hex_bytes(
-        "0000000000000000000000000000000000000000000000000000000000000080"))
-    list.push(mut points, hex_bytes(
-        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"))
-    list.push(mut points, hex_bytes(
-        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"))
-    list.push(mut points, hex_bytes(
-        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"))
-    list.push(mut points, hex_bytes(
-        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"))
-    list.push(mut points, hex_bytes(
-        "0100000000000000000000000000000000000000000000000000000000000080"))
-    list.push(mut points, hex_bytes(
-        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
-    list.push(mut points, hex_bytes(
-        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
-    list.push(mut points, hex_bytes(
-        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
-    list.push(mut points, hex_bytes(
-        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
-    list.push(mut points, hex_bytes(
-        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+    list.push(mut points,
+        hex_bytes("0100000000000000000000000000000000000000000000000000000000000000"))
+    list.push(mut points,
+        hex_bytes("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    list.push(mut points,
+        hex_bytes("0000000000000000000000000000000000000000000000000000000000000000"))
+    list.push(mut points,
+        hex_bytes("0000000000000000000000000000000000000000000000000000000000000080"))
+    list.push(mut points,
+        hex_bytes("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"))
+    list.push(mut points,
+        hex_bytes("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85"))
+    list.push(mut points,
+        hex_bytes("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"))
+    list.push(mut points,
+        hex_bytes("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"))
+    list.push(mut points,
+        hex_bytes("0100000000000000000000000000000000000000000000000000000000000080"))
+    list.push(mut points,
+        hex_bytes("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+    list.push(mut points,
+        hex_bytes("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    list.push(mut points,
+        hex_bytes("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+    list.push(mut points,
+        hex_bytes("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))
+    list.push(mut points,
+        hex_bytes("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
     points
 }
 
@@ -274,9 +274,9 @@ fn small_order_keys() -> bool {
         let ed: Bytes = clone(point)
         let sk: Bytes = clone(point)
         let mut out: Bytes = list.new()
-        if ssh.parse_blob(ed_key_blob(point)) != Error(Malformed) || ssh.parse_blob(sk_key_blob(
-            point)) != Error(Malformed) || ssh.encode(Ed25519(take ed), mut out) != Error(
-            Malformed) || ssh.encode(SkEd25519(key: take sk, application: "ssh:"), mut out) !=
+        if ssh.parse_blob(ed_key_blob(point)) != Error(Malformed) || ssh.parse_blob(
+            sk_key_blob(point)) != Error(Malformed) || ssh.encode(Ed25519(take ed), mut out) !=
+            Error(Malformed) || ssh.encode(SkEd25519(key: take sk, application: "ssh:"), mut out) !=
             Error(Malformed) || list.len(out) != 0 {
             return false
         }
@@ -294,10 +294,10 @@ type SigRow {
 
 fn sig_rows() -> List[SigRow] {
     let mut rows: List[SigRow] = list.new()
-    list.push(mut rows, SigRow(sig: ED_MSG_SIG, line: ED_LINE, namespace: "file", msg: MSG,
-        sk: None))
-    list.push(mut rows, SigRow(sig: ED_EMPTY_SIG, line: ED_LINE, namespace: "git", msg: "",
-        sk: None))
+    list.push(mut rows,
+        SigRow(sig: ED_MSG_SIG, line: ED_LINE, namespace: "file", msg: MSG, sk: None))
+    list.push(mut rows,
+        SigRow(sig: ED_EMPTY_SIG, line: ED_LINE, namespace: "git", msg: "", sk: None))
     list.push(mut rows, SigRow(sig: EDSK_MSG_SIG, line: EDSK_LINE, namespace: "hirsel-intent",
         msg: MSG, sk: Some(sig.SkFields(flags: 1, counter: 305419896))))
     list.push(mut rows, SigRow(sig: EDSK0_MSG_SIG, line: EDSK0_LINE, namespace: "hirsel-intent",
@@ -365,9 +365,9 @@ fn exact_binding() -> bool {
             changed[0] ^= 1
         }
         if verdict(sig.verify(signature, "\(row.namespace)x", msg)) != "Namespace" || verdict(
-            sig.verify(signature, upper, msg)) != "Namespace" || verdict(sig.verify(signature, "",
-            msg)) != "Namespace" || verdict(sig.verify(signature, row.namespace, changed)) !=
-            "BadSignature" {
+            sig.verify(signature, upper, msg)) != "Namespace" || verdict(
+            sig.verify(signature, "", msg)) != "Namespace" || verdict(
+            sig.verify(signature, row.namespace, changed)) != "BadSignature" {
             return false
         }
     }
@@ -468,14 +468,14 @@ fn strict_blobs() -> bool {
         i += 1
     }
     assert(carry == 0)
-    blob_verdict(high_s) == "BadSignature" && blob_verdict(b) == "Ok" && blob_verdict(assemble(1,
-        key, b"", b"sha512", sig)) == "Ok" && blob_verdict(assemble(0, key, b"", b"sha512", sig)) ==
-        "Version" && blob_verdict(assemble(2, key, b"", b"sha512", sig)) == "Version" &&
-        blob_verdict(assemble(1, key, b"x", b"sha512", sig)) == "Malformed" && blob_verdict(
-        trailing) == "Malformed" && blob_verdict(assemble(1, key, b"", b"sha512", short_sig)) ==
-        "Malformed" && blob_verdict(assemble(1, sk_key, b"", b"sha512", sig)) == "Malformed" &&
-        blob_verdict(assemble(1, key, b"", b"sha1", sig)) == "Hash" && blob_verdict(armored) ==
-        "Malformed"
+    blob_verdict(high_s) == "BadSignature" && blob_verdict(b) == "Ok" && blob_verdict(
+        assemble(1, key, b"", b"sha512", sig)) == "Ok" && blob_verdict(
+        assemble(0, key, b"", b"sha512", sig)) == "Version" && blob_verdict(
+        assemble(2, key, b"", b"sha512", sig)) == "Version" && blob_verdict(
+        assemble(1, key, b"x", b"sha512", sig)) == "Malformed" && blob_verdict(trailing) ==
+        "Malformed" && blob_verdict(assemble(1, key, b"", b"sha512", short_sig)) == "Malformed" &&
+        blob_verdict(assemble(1, sk_key, b"", b"sha512", sig)) == "Malformed" && blob_verdict(
+        assemble(1, key, b"", b"sha1", sig)) == "Hash" && blob_verdict(armored) == "Malformed"
 }
 
 fn ed_signature(r: Bytes, s: Bytes) -> Bytes {
@@ -520,8 +520,8 @@ fn no_torsion_forgery() -> bool {
     let ed_rs: Bytes = clone(rs)
     let sk_rs: Bytes = clone(rs)
     let mixed = hex_bytes("58a6799e884d213b8074749a0207247a7c06de8114cdff9e6ca403baed997bc8")
-    let mixed_sig = ed_signature(zero_s, hex_bytes(
-        "6cf1081f55ba37ba940cefb48405d0d4cc603373c8c3184f532c33a00bd6bc06"))
+    let mixed_sig = ed_signature(zero_s,
+        hex_bytes("6cf1081f55ba37ba940cefb48405d0d4cc603373c8c3184f532c33a00bd6bc06"))
     let small_r = match sig.parse(assemble(1, ed_key_blob(mixed), b"", b"sha512", mixed_sig)) {
         Ok(s) => verdict(sig.verify(s, "file", b"small-order R 0")),
         Error(e) => verdict(Error(e)),

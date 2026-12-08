@@ -71,8 +71,12 @@ pub fn signed_data(namespace: String, hash: SshsigHash, msg: Bytes) -> Bytes {
 }
 
 fn base64_digit(c: u8) -> bool {
-    (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'+' ||
-        c == b'/' || c == b'='
+    (c >= b'A' && c <= b'Z')
+        || (c >= b'a' && c <= b'z')
+        || (c >= b'0' && c <= b'9')
+        || c == b'+'
+        || c == b'/'
+        || c == b'='
 }
 
 // The armored form: header, LF, non-empty lines of base64 digits, the footer and one
@@ -82,8 +86,8 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
     let mut digits: Bytes = list.new()
     let mut at = list.len(string.as_bytes(BEGIN))
     loop {
-        if at >= n || (text[at] != b'\n' && !(text[at] == b'\r' && at + 1 < n && text[at + 1] ==
-            b'\n')) {
+        if at >= n
+            || (text[at] != b'\n' && !(text[at] == b'\r' && at + 1 < n && text[at + 1] == b'\n')) {
             return Error(Malformed)
         }
         at += if text[at] == b'\r' {
@@ -112,8 +116,11 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
         list.append(mut digits, line)
     }
     let rest = n - at
-    if !(rest == 0 || (rest == 1 && text[at] == b'\n') || (rest == 2 && text[at] == b'\r' &&
-        text[at + 1] == b'\n')) {
+    if !(
+        rest == 0
+            || (rest == 1 && text[at] == b'\n')
+            || (rest == 2 && text[at] == b'\r' && text[at + 1] == b'\n')
+    ) {
         return Error(Malformed)
     }
     let mut blob: Bytes = list.new()
@@ -130,8 +137,11 @@ fn field(mut reader: bitpack.Cursor) -> Result[ssh.Field, SshsigError] {
 // The signature field: its type name, then the 64-byte Ed25519 signature and, for a
 // security key, the flags byte and big-endian counter. An unsupported key's signature is
 // kept unread after its type name.
-fn signature(b: Bytes, f: ssh.Field, key: ssh.Key) -> Result[(String, Bytes, Option[SkFields]),
-    SshsigError] {
+fn signature(
+    b: Bytes,
+    f: ssh.Field,
+    key: ssh.Key,
+) -> Result[(String, Bytes, Option[SkFields]), SshsigError] {
     let mut reader = bitpack.cursor(b, f.start, f.end) ?=> |_| Malformed
     let name = field(mut reader)?
     let kind = list.slice(b, name.start, name.end)
@@ -216,8 +226,14 @@ fn parse_blob(b: Bytes) -> Result[Sshsig, SshsigError] {
         return Error(Hash)
     }
     let (sig_kind, sig, sk) = signature(b, sig_field, key)?
-    Ok(Sshsig(key: take key, namespace: clone(namespace), hash: hash, sig_kind: take sig_kind,
-        sig: take sig, sk: sk))
+    Ok(Sshsig(
+        key: take key,
+        namespace: clone(namespace),
+        hash: hash,
+        sig_kind: take sig_kind,
+        sig: take sig,
+        sk: sk,
+    ))
 }
 
 /// Reads an SSH signature: the armored form when the input starts with its header, the
@@ -263,8 +279,10 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
                 return Error(Malformed)
             }
             let mut signed: Bytes = list.new()
-            list.append(mut signed,
-                bytebuf.view_inline(sha256.hash(string.as_bytes(application)), 0, 32))
+            list.append(
+                mut signed,
+                bytebuf.view_inline(sha256.hash(string.as_bytes(application)), 0, 32),
+            )
             list.push(mut signed, fields.flags)
             list.put_word_be(mut signed, fields.counter)
             list.append(mut signed, bytebuf.view_inline(sha256.hash(data), 0, 32))

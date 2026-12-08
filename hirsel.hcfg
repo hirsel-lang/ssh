@@ -1,17 +1,34 @@
 pkg_v1.Package(
     name: "hirsel.ai/ssh",
-    version: "1.0.1",
-    min_hirsel: "0.4.4",
-    description: Some("OpenSSH public keys (RFC 4253, RFC 8709, authorized_keys lines, SHA256 fingerprints) and PROTOCOL.sshsig signatures verified for Ed25519 and security keys."),
+    version: "1.0.2",
+    min_hirsel: "0.5.0",
+    description: Some(
+        "OpenSSH public keys (RFC 4253, RFC 8709, authorized_keys lines, SHA256 fingerprints) and PROTOCOL.sshsig signatures verified for Ed25519 and security keys.",
+    ),
     charge: ChargeV1,
     sources: [("ssh.hirsel", "ssh"), ("sig.hirsel", "sig")],
-    dependencies: [("bitpack", Published(
-    package: "hirsel.ai/bitpack",
-    major: 1,
-    root: "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416",
-    locator: Git(url: "https://github.com/hirsel-lang/bitpack",
-        rev: "0d14540a5197a5ca7c7786be5d10043b02a8585d", reference: None, dir: None),
-    authority: [],
-)), ("std", Toolchain(package: "std", major: 1, authority: []))],
-    tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(67108864), grants: [], runs: [])),
+    dependencies: [
+        (
+            "bitpack",
+            Published(
+                package: "hirsel.ai/bitpack",
+                major: 1,
+                root: "sha256:7769b6fbfc53a268f4d10aae89e7ba9e9e9b755396f04efecba3a11bf44be662",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/bitpack",
+                    rev: "82bd41f6ba36ab00f6061e5ea61afc8c9b6e8b13",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
 )

@@ -228,8 +228,9 @@ pub fn encode(k: Key, mut out: Bytes) -> Result[u64, KeyError] {
         }
         SkEd25519(key: pk, application: application) => {
             let app = string.as_bytes(application)
-            if ed25519.weak_point(pk) || list.find_byte(app, 0, list.len(app), 0) != None ||
-                list.len(app) > MAX_BLOB {
+            if ed25519.weak_point(pk)
+                || list.find_byte(app, 0, list.len(app), 0) != None
+                || list.len(app) > MAX_BLOB {
                 return Error(Malformed)
             }
             put_string(mut out, string.as_bytes(SK_ED25519))

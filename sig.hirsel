@@ -1,3 +1,8 @@
+//! OpenSSH `PROTOCOL.sshsig` detached signature parsing and verification.
+//!
+//! Parses armored `Sshsig` blocks (`parse`), builds the signed-data envelope
+//! (`signed_data`), and verifies Ed25519 and FIDO/SK signatures (`verify`).
+
 /// The message hash an SSH signature signs (PROTOCOL.sshsig).
 pub type SshsigHash: key + send = Sha256 | Sha512
 

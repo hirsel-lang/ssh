@@ -1,3 +1,9 @@
+//! OpenSSH Ed25519 and security-key public keys and SHA256 fingerprints.
+//!
+//! Parses wire key blobs and `authorized_keys` lines (`parse_blob`, `parse_line`,
+//! `parse_lines`), re-encodes keys (`encode`), and computes SHA256 fingerprints
+//! (`fingerprint`) per RFC 4253 and RFC 8709.
+
 /// An OpenSSH public key. RSA, DSA, ECDSA, certificates and every other kind are
 /// `Unsupported`, named by the blob's type name, and nothing in this package signs or verifies
 /// with them.

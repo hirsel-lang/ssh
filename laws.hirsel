@@ -628,3 +628,35 @@ fn no_torsion_forgery() -> bool {
             == "BadSignature"
         && small_r == "BadSignature"
 }
+
+@test
+fn openssh_security_key_binding() -> Result[(), ()] {
+    for row in sig_rows() {
+        let Some(fields) = view row.sk else {
+            continue
+        }
+        let msg = string.as_bytes(row.msg)
+        for variant in 0u64 .. 4 {
+            let mut s = parsed(row.sig)
+            match variant {
+                0 => {
+                    s.sk = Some(sig.SkFields(flags: fields.flags ^ 1, counter: fields.counter))
+                },
+                1 => {
+                    s.sk = Some(sig.SkFields(flags: fields.flags, counter: fields.counter ^ 1))
+                },
+                2 => {
+                    let SkEd25519(key: key, ..) = clone(s.key) else {
+                        fail("expected SK")
+                    }
+                    s.key = ssh.SkEd25519(key: clone(key), application: "ssh:another")
+                },
+                _ => {
+                    s.sig[63] ^= 1
+                },
+            }
+            assert(verdict(sig.verify(s, row.namespace, msg)) == "BadSignature")
+        }
+    }
+    Ok(())
+}

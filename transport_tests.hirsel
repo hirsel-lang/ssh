@@ -168,3 +168,16 @@ fn openssh_identity() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn channel_environment() -> Result[(), ()] {
+    assert(
+        environment(2, "GIT_PROTOCOL", "version=2")
+            == Ok(hex_bytes(
+                "620000000200000003656e76000000000c4749545f50524f544f434f4c0000000976657273696f6e3d32",
+            )),
+    )
+    assert(environment(2, "A=B", "") == Error(Protocol))
+    assert(environment(2, "A", "B\0C") == Error(Protocol))
+    Ok(())
+}

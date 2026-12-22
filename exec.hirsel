@@ -72,6 +72,16 @@ pub fn execute(
     command: String,
     until: Until,
 ) -> Result[Command, Failure] waits {
+    execute_with_env(take session, command, [], until)
+}
+
+/// Sends RFC 4254 environment requests before exec. The server may ignore them.
+pub fn execute_with_env(
+    take session: Session,
+    command: String,
+    variables: List[(String, String)],
+    until: Until,
+) -> Result[Command, Failure] waits {
     let n = string.byte_len(command)
     if n == 0 || n > 32768 || list.find_byte(string.as_bytes(command), 0, n, 0) != None {
         return Error(Protocol)
@@ -100,6 +110,9 @@ pub fn execute(
         return Error(Window)
     }
     end(reply, i)?
+    for (name, value) in variables {
+        send_packet(mut t, environment(peer, name, value)?, until)?
+    }
     let mut run = addressed(98, peer)
     ssh.put_string(mut run, b"exec")
     list.push(mut run, 1u8)
@@ -330,4 +343,21 @@ pub fn close(mut c: Command, until: Until) -> Result[(), Failure] waits {
     c.closed = true
     send_packet(mut c.t, addressed(97, c.peer), until)?
     disconnect(mut c.t, until)
+}
+
+fn environment(peer: u32, name: String, value: String) -> Result[Bytes, Failure] {
+    if string.is_empty(name)
+        || string.byte_len(name) > 256
+        || string.byte_len(value) > 32768
+        || string.contains(name, "=")
+        || string.contains(name, "\0")
+        || string.contains(value, "\0") {
+        return Error(Protocol)
+    }
+    let mut b = addressed(98, peer)
+    ssh.put_string(mut b, b"env")
+    list.push(mut b, 0u8)
+    ssh.put_string(mut b, string.as_bytes(name))
+    ssh.put_string(mut b, string.as_bytes(value))
+    Ok(take b)
 }

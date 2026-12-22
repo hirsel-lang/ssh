@@ -295,3 +295,7 @@ OpenSSH key armor. It checks the public copies, check words, block padding
 and seed-derived public key, clears the input and decode buffers, and
 returns only a protected Ed25519 signing designation. Use an agent for
 passphrase-protected keys.
+
+The execute_with_env variant sends RFC 4254 section 6.4 requests without
+asking for replies. Servers may ignore them. Names are 1 to 256 bytes without
+NUL or equals. Values are up to 32768 bytes without NUL.

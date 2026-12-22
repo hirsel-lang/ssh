@@ -264,10 +264,21 @@ pub fn connect(
     take signer: Signer,
     until: Until,
 ) -> Result[Session, Failure] waits {
-    let n = string.byte_len(user)
-    if n == 0 || n > 255 || list.find_byte(string.as_bytes(user), 0, n, 0) != None {
-        return Error(Protocol)
-    }
+    login(handshake(take socket, random, clock, take policy, until)?, user, take signer, until)
+}
+
+pub opaque type Handshake {
+    transport: Transport
+}
+
+/// Verifies the pinned server before asking the caller for a client identity.
+pub fn handshake(
+    take socket: Socket,
+    random: Random,
+    clock: Clock,
+    take policy: hosts.Policy,
+    until: Until,
+) -> Result[Handshake, Failure] waits {
     let mut io = stream(take socket)
     let server = version(mut io, until)?
     let mut t = Transport(
@@ -283,6 +294,21 @@ pub fn connect(
         pending: list.new(),
     )
     exchange(mut t, b"", until)?
+    Ok(Handshake(transport: take t))
+}
+
+pub fn login(
+    take verified: Handshake,
+    user: String,
+    take signer: Signer,
+    until: Until,
+) -> Result[Session, Failure] waits {
+    let n = string.byte_len(user)
+    if n == 0 || n > 255 || list.find_byte(string.as_bytes(user), 0, n, 0) != None {
+        return Error(Protocol)
+    }
+    let Handshake(transport: take transport) = take verified
+    let mut t = take transport
     authenticate(mut t, user, take signer, until)?
     Ok(Session(transport: take t))
 }

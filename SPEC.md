@@ -299,3 +299,5 @@ passphrase-protected keys.
 The execute_with_env variant sends RFC 4254 section 6.4 requests without
 asking for replies. Servers may ignore them. Names are 1 to 256 bytes without
 NUL or equals. Values are up to 32768 bytes without NUL.
+
+The handshake operation completes host verification before the caller loads\na client identity. Only login consumes this handshake and returns a session\ncapable of opening a channel. Connect performs both operations in order.\n

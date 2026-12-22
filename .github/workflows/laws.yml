@@ -28,7 +28,9 @@ jobs:
         hirsel.ai/ssh@1/client/initial_negotiation
         hirsel.ai/ssh@1/client/openssh_identity
         hirsel.ai/ssh@1/client/packet_bounds
+        hirsel.ai/ssh@1/client/published_gcm_vectors
         hirsel.ai/ssh@1/client/rsa_selection
+        hirsel.ai/ssh@1/client/sent_packets_match_reference
         hirsel.ai/ssh@1/conformance/every_cut_and_altered_signature_is_refused
         hirsel.ai/ssh@1/conformance/host_patterns_match_ssh_keygen
         hirsel.ai/ssh@1/conformance/hosts_match_stock_ssh
@@ -51,7 +53,7 @@ jobs:
         hirsel.ai/ssh@1/laws/ss4_strict_blobs
         hirsel.ai/ssh@1/laws/ss5_openssh_signing
         hirsel.ai/ssh@1/laws/ss7_no_torsion_forgery
-      floors: '{".":30}'
+      floors: '{".":32}'
       corpus: |-
         . --exact hirsel.ai/ssh@1/laws/openssh_security_key_binding
       corpus-required: |-

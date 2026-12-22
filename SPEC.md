@@ -263,8 +263,10 @@ packet length is 262144 bytes before the header and tag. Compression is none.
 The host key preference is Ed25519, ECDSA nistp256, ECDSA nistp384,
 rsa-sha2-512 and rsa-sha2-256, with pinned key types first. Each exchange
 requires a pinned key and a signature of its transcript under the negotiated
-algorithm. The first exchange hash remains the session ID. Traffic keys and
-ephemeral agreement values are ordinary private implementation buffers.
+algorithm. The first exchange hash remains the session ID. Each packet key
+is sealed as a Secret that permits only its AES-GCM algorithm. The bytes it
+is derived from, its IV and ephemeral agreement values are ordinary private
+implementation buffers.
 The long-lived private signing key stays in the agent or a Secret.
 
 Rekeying starts on peer request, explicit `rekey`, or at a read or write

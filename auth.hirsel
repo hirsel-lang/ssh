@@ -292,6 +292,8 @@ pub fn handshake(
         rx: plain(),
         started: 0,
         pending: list.new(),
+        body: list.new(),
+        packet: list.new(),
     )
     exchange(mut t, b"", until)?
     Ok(Handshake(transport: take t))

@@ -180,9 +180,10 @@ pub fn write(mut c: Command, data: Bytes, until: Until) -> Result[u64, Failure] 
     }
     c.closed = true
     renew(mut c.t, until)?
-    let mut msg = addressed(94, c.peer)
-    ssh.put_string(mut msg, list.slice(data, 0, n))
-    send_packet(mut c.t, msg, until)?
+    let mut head = addressed(94, c.peer)
+    let size: u32 = int.narrow(n)
+    list.put_word_be(mut head, size)
+    send_data(mut c.t, head, list.slice(data, 0, n), until)?
     c.credit -= n
     c.closed = false
     Ok(n)
@@ -262,7 +263,7 @@ fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
 
 fn next_event(mut c: Command, until: Until) -> Result[Event, Failure] waits {
     loop {
-        let b = connection_message(mut c.t, until)?
+        let mut b = connection_message(mut c.t, until)?
         let mut i = 1u64
         recipient(b, mut i)?
         match b[0] {
@@ -280,9 +281,8 @@ fn next_event(mut c: Command, until: Until) -> Result[Event, Failure] waits {
                 if extended && word(b, mut i)? != 1 {
                     return Error(Protocol)
                 }
-                let data = field(b, mut i)?
+                let n = list.len(field(b, mut i)?)
                 end(b, i)?
-                let n = list.len(data)
                 if n > PACKET || n > c.remaining {
                     return Error(Window)
                 }
@@ -294,10 +294,15 @@ fn next_event(mut c: Command, until: Until) -> Result[Event, Failure] waits {
                     send_packet(mut c.t, adjust, until)?
                     c.remaining = WINDOW
                 }
-                if extended {
-                    return Ok(Stderr(clone(data)))
-                }
-                return Ok(Stdout(clone(data)))
+                list.copy_within(mut b, i - n, 0, n)
+                list.truncate(mut b, n)
+                return Ok(
+                    if extended {
+                        Stderr(take b)
+                    } else {
+                        Stdout(take b)
+                    },
+                )
             },
             96 => {
                 end(b, i)?

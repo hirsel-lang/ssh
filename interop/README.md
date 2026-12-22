@@ -33,8 +33,8 @@ line as the third argument.
 "$D/run" "$test_account" wrong "[loop.example]:22222 $(cat "$D/different.pub")"
 ```
 
-The first two runs compare every echoed byte, stderr, EOF and exit status
-across explicit and server-initiated rekeys. Check the server log for
+The first two runs send and compare 64 MiB, stderr, EOF and exit status
+across server-initiated rekeys and client rekeys made while data is in flight. Check the server log for
 repeated NEWKEYS, channel close and disconnect reason 11. The wrong-key
 case must stop before any user authentication request.
 

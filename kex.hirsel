@@ -17,20 +17,31 @@ type Transport {
     tx: Direction,
     rx: Direction,
     started: u64,
-    pending: List[Bytes]
+    pending: List[Bytes],
+    body: Bytes,
+    packet: Bytes
 }
 
 fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] waits {
-    let packet = frame(mut t.tx, t.random, b)?
-    write_to(mut t.io, packet, until)
+    send_data(mut t, b, b"", until)
+}
+
+fn send_data(
+    mut t: Transport,
+    head: Bytes,
+    data: Bytes,
+    until: Until,
+) -> Result[(), Failure] waits {
+    frame(mut t.tx, t.random, head, data, mut t.body, mut t.packet)?
+    write_to(mut t.io, t.packet, until)
 }
 
 fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
-    let mut b: Bytes = list.new()
-    read_to(mut t.io, mut b, 4, until)?
-    let size = frame_size(t.rx, b)?
-    read_to(mut t.io, mut b, size, until)?
-    let msg = unpack(mut t.rx, b)?
+    fill(mut t.io, 4, until)?
+    let size = frame_size(t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + 4))?
+    fill(mut t.io, size, until)?
+    let msg = unpack(mut t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + size))?
+    t.io.at += size
     if msg[0] == 1 {
         return Error(Disconnected)
     }

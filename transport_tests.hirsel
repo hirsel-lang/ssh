@@ -35,24 +35,153 @@ fn packet_bounds() -> Result[(), ()] {
     Ok(())
 }
 
+// AES-GCM specification test cases 4 and 16, sealed and opened under packet keys.
+@test
+fn published_gcm_vectors() -> Result[(), ()] {
+    let half = hex_bytes("feffe9928665731c6d6a8f9467308308")
+    let iv = hex_bytes("cafebabefacedbaddecaf888")
+    let aad = hex_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    let clear = hex_bytes(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+    )
+    for wide in [false, true] {
+        let mut key = clone(half)
+        if wide {
+            list.append(mut key, half)
+        }
+        let expected = hex_bytes(
+            if wide {
+                "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b"
+            } else {
+                "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47"
+            },
+        )
+        let d = result.unwrap(protected(take key, clone(iv)))
+        let Some(c) = view d.cipher else {
+            return Error(())
+        }
+        let mut out: Bytes = list.with_capacity(76)
+        let _ = result
+            .unwrap(secret.aead_seal(c.key, c.alg, Public(clone(c.nonce)), aad, clear, mut out))
+        assert(out == expected)
+        let mut opened: Bytes = list.with_capacity(76)
+        let _ = result
+            .unwrap(secret.aead_open(
+            c.key,
+            c.alg,
+            Public(clone(c.nonce)),
+            aad,
+            expected,
+            mut opened,
+        ))
+        assert(opened == clear)
+    }
+    Ok(())
+}
+
+fn counting(n: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(mut b, int.truncate(i))
+    }
+    b
+}
+
+fn payload(first: u8, start: u64, n: u64) -> Bytes {
+    let mut b = message(first)
+    list.append(mut b, list.slice(counting(start + n), start, start + n))
+    b
+}
+
+// Three consecutive packets from OpenSSL whose RFC 5647 invocation counter starts two
+// below its 64-bit wrap, which must leave the four fixed IV bytes alone.
 @test
 fn gcm_frames() -> Result[(), ()] {
-    for width in 0u64 .. 2 {
-        let mut b = if width == 0 {
-            hex_bytes("000000100d9ddacf62b5a797f52fcab07bb9f275df34db6060853652bd7a9545cc995ba5")
+    let start = hex_bytes("a0a1a2a3fffffffffffffffe")
+    let clear = [message(21), payload(94, 1, 29), payload(95, 0, 40)]
+    for width in [16u64, 32u64] {
+        let packets = if width == 16 {
+            [
+                hex_bytes(
+                    "00000010ef8fd66dea6f44a56c3e55fa7e77ba42292c26d71eaf572aa6c82ddf7f58c1c3",
+                ),
+                hex_bytes(
+                    "00000030c16d73455dc223c7b780bd014150172bc401e114efef403d9691339001d75d15aab2b2d2e6786254bccbccc4f9a584465e5f9ec5710563874dca936f4220e130",
+                ),
+                hex_bytes(
+                    "000000308c02ce9c458c306a55c1222a7bc177ad6287c5e60173b76069af34b1ee759e72a7e707e683d6f0b5b457e69ad4954b50b9c45ac82125f4d43f4ac783e9d59a64",
+                ),
+            ]
         } else {
-            hex_bytes("00000010c0b2403c4f636f6b0149cddab0f89115e84adfaa7667bc79e301c7ab1f720d49")
+            [
+                hex_bytes(
+                    "00000010ea05ccd39db852d21dd13e91fbb9b60898238ffef2f83ac90505e9ab5eff6b30",
+                ),
+                hex_bytes(
+                    "00000030b5e1c34dff2b762b1d561a562011d77499e8455ab9f437ea23441d4b3efe7c0324a453a76ef09355ef7b5cdb0872eaceca77c50aa7e10d512c9153638edf3f0e",
+                ),
+                hex_bytes(
+                    "000000301ae65c372167b1b9bf3cb33a5bd169d69c9f0d54eb5e81007522dd2d21415641d1cd5d8971bd87c9a6dc030c9048b14efdf1375be4a63ad1df39edeebec7e9d4",
+                ),
+            ]
         }
-        let mut d = result
-            .unwrap(protected(std.list.filled(16 + width * 16, 0u8), std.list.filled(12, 0u8)))
-        for n in 0u64 .. list.len(b) {
-            assert(unpack(mut d, list.slice(b, 0, n)) == Error(Truncated))
+        let mut d = result.unwrap(protected(counting(width), clone(start)))
+        for i in 0u64 .. 3 {
+            for n in 0u64 .. list.len(packets[i]) {
+                assert(unpack(mut d, list.slice(packets[i], 0, n)) == Error(Truncated))
+            }
+            for at in 4u64 .. list.len(packets[i]) {
+                let mut changed = clone(packets[i])
+                changed[at] ^= 1
+                assert(unpack(mut d, changed) == Error(Integrity))
+            }
+            let mut longer = clone(packets[i])
+            longer[3] += 16
+            list.append(mut longer, counting(16))
+            assert(unpack(mut d, longer) == Error(Integrity))
+            assert(unpack(mut d, packets[(i + 1) % 3]) == Error(Integrity))
+            assert(unpack(mut d, packets[i]) == Ok(clone(clear[i])))
+            assert(unpack(mut d, packets[i]) == Error(Integrity))
         }
-        b[4] ^= 1
-        assert(unpack(mut d, b) == Error(Integrity))
-        b[4] ^= 1
-        assert(unpack(mut d, b) == Ok(message(21)))
-        assert(unpack(mut d, b) == Error(Integrity))
+    }
+    Ok(())
+}
+
+// Sent packets against the separate portable AES-GCM in std, with an independent counter.
+@test
+fn sent_packets_match_reference() -> Result[(), ()] {
+    let random = provide.random(7)
+    let data = counting(MAX_PACKET)
+    for width in [16u64, 32u64] {
+        let key = counting(width)
+        let mut d = result.unwrap(protected(clone(key), hex_bytes("a0a1a2a3fffffffffffffffd")))
+        let mut body: Bytes = list.new()
+        let mut packet: Bytes = list.new()
+        let mut counter = 0xfffffffffffffffdu64
+        for n in [1u64, 10u64, 11u64, 12u64, 27u64, 4096u64, 32777u64, MAX_PACKET - 20] {
+            let head = list.slice(data, 0, n % 10)
+            let rest = list.slice(data, n % 10, n)
+            result.unwrap(frame(mut d, random, head, rest, mut body, mut packet))
+            let clear = list.slice(packet, 0, 4)
+            let size: u32 = list.word_be(clear, 0)
+            let mut nonce = hex_bytes("a0a1a2a3")
+            list.put_word_be(mut nonce, counter)
+            let opened = result
+                .unwrap(std.tls_aead.aes_gcm_open(
+                key,
+                nonce,
+                clear,
+                list.slice(packet, 4, list.len(packet)),
+            ))
+            let pad: u64 = int.widen(opened[0])
+            assert(int.widen(size) == list.len(opened) && list.len(opened) % 16 == 0 && pad >= 4)
+            assert(list.slice(opened, 1, list.len(opened) - pad) == list.slice(data, 0, n))
+            counter = int.wrapping_add(counter, 1u64)
+        }
+        assert(
+            frame(mut d, random, b"", list.slice(data, 0, MAX_PACKET - 19), mut body, mut packet)
+                == Error(Limit),
+        )
     }
     Ok(())
 }

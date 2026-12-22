@@ -110,8 +110,15 @@ fn advance(mut d: Direction, size: u64) -> Result[(), Failure] {
     Ok(())
 }
 
-fn frame(mut d: Direction, random: Random, payload: Bytes) -> Result[Bytes, Failure] {
-    let n = list.len(payload)
+fn frame(
+    mut d: Direction,
+    random: Random,
+    head: Bytes,
+    data: Bytes,
+    mut body: Bytes,
+    mut packet: Bytes,
+) -> Result[(), Failure] {
+    let n = list.len(head) + list.len(data)
     if n == 0 || n > MAX_PACKET - 20 {
         return Error(Limit)
     }
@@ -120,32 +127,32 @@ fn frame(mut d: Direction, random: Random, payload: Bytes) -> Result[Bytes, Fail
     } else {
         4 + (16 - (n + 5) % 16) % 16
     }
-    let mut body: Bytes = list.with_capacity(5 + n + pad)
+    list.clear(mut body)
+    list.reserve(mut body, 5 + n + pad)
     let size: u32 = int.narrow(1 + n + pad)
     list.put_word_be(mut body, size)
     list.push(mut body, int.narrow(pad))
-    list.append(mut body, payload)
+    list.append(mut body, head)
+    list.append(mut body, data)
     list.append(mut body, entropy(random, pad))
-    let packet = match view d.cipher {
-        None => take body,
-        Some(c) => {
-            let length = list.slice(body, 0, 4)
-            let mut sealed: Bytes = list.with_capacity(list.len(body) + 16)
-            list.append(mut sealed, length)
-            let _ = secret.aead_seal(
-                c.key,
-                c.alg,
-                Public(clone(c.nonce)),
-                length,
-                list.slice(body, 4, list.len(body)),
-                mut sealed,
-            )
-                ?=> |_| Integrity
-            take sealed
-        },
+    list.clear(mut packet)
+    if let Some(c) = view d.cipher {
+        let length = list.slice(body, 0, 4)
+        list.reserve(mut packet, list.len(body) + 16)
+        list.append(mut packet, length)
+        let _ = secret.aead_seal(
+            c.key,
+            c.alg,
+            Public(clone(c.nonce)),
+            length,
+            list.slice(body, 4, list.len(body)),
+            mut packet,
+        )
+            ?=> |_| Integrity
+    } else {
+        list.append(mut packet, body)
     }
-    advance(mut d, list.len(packet))?
-    Ok(take packet)
+    advance(mut d, list.len(packet))
 }
 
 fn frame_size(d: Direction, header: Bytes) -> Result[u64, Failure] {
@@ -192,25 +199,57 @@ fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
         return Error(Protocol)
     }
     advance(mut d, n)?
-    Ok(clone(list.slice(body, 1, list.len(body) - pad)))
+    let size = list.len(body) - pad - 1
+    list.copy_within(mut body, 1, 0, size)
+    list.truncate(mut body, size)
+    Ok(take body)
 }
+
+const READ: u64 = 65536
 
 type Stream {
     input: ReadHalf,
-    output: WriteHalf
+    output: WriteHalf,
+    buffer: Bytes,
+    at: u64
 }
 
 fn stream(take socket: Socket) -> Stream {
     let (take input, take output) = net.split(take socket)
-    Stream(input: take input, output: take output)
+    Stream(input: take input, output: take output, buffer: list.new(), at: 0)
+}
+
+fn fill(mut s: Stream, n: u64, until: Until) -> Result[(), Failure] waits {
+    let held = list.len(s.buffer) - s.at
+    if held >= n {
+        return Ok(())
+    }
+    list.copy_within(mut s.buffer, s.at, 0, held)
+    list.truncate(mut s.buffer, held)
+    s.at = 0
+    let room = if n < READ {
+        READ
+    } else {
+        n
+    }
+    list.reserve(mut s.buffer, room - held)
+    while list.len(s.buffer) < n {
+        let spare = room - list.len(s.buffer)
+        match host.recv_bounded(mut s.input, mut s.buffer, spare, until) {
+            Ok(0) => return Error(Truncated),
+            Ok(_) => {},
+            Error(_) => return Error(Network),
+        }
+    }
+    Ok(())
 }
 
 fn read_to(mut s: Stream, mut b: Bytes, n: u64, until: Until) -> Result[(), Failure] waits {
-    match std.net.read_exact_to(mut s.input, mut b, n, until) {
-        Ok(Complete) => Ok(()),
-        Ok(_) => Error(Truncated),
-        Error(_) => Error(Network),
-    }
+    let missing = n - list.len(b)
+    fill(mut s, missing, until)?
+    list.append(mut b, list.slice(s.buffer, s.at, s.at + missing))
+    s.at += missing
+    Ok(())
 }
 
 fn write_to(mut s: Stream, b: Bytes, until: Until) -> Result[(), Failure] waits {

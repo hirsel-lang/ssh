@@ -81,7 +81,8 @@ pub fn main(
     }
     let mut cmd = ssh.client.execute(take session, "cat; printf marker >&2; exit 23", until)?
     ssh.client.rekey(mut cmd, until)?
-    let total = 3244097u64
+    let total = 67112961u64
+    let mut rekeys = 0u64
     let mut sent = 0u64
     let mut received = 0u64
     let mut errors: Bytes = list.new()
@@ -110,6 +111,15 @@ pub fn main(
                     assert(b == block[received % 32768])
                     received += 1
                 }
+                if received > (rekeys + 1) * 9000000 {
+                    match ssh.client.rekey(mut cmd, until) {
+                        Ok(_) => {
+                            rekeys += 1
+                        },
+                        Error(WrongState) => {},
+                        Error(e) => return Error(e),
+                    }
+                }
             },
             Stderr(chunk) => {
                 list.append(mut errors, chunk)
@@ -120,7 +130,10 @@ pub fn main(
             Writable => {},
             Finished(status) => {
                 assert(status == Status(23) && errors == b"marker" && received == total && eof)
-                let _ = stdout.write(out, "\(mode) verified \(received) bytes and exit 23\n")
+                assert(rekeys >= 4)
+                let _ = stdout.write(
+                    out, "\(mode) verified \(received) bytes, \(rekeys) rekeys mid-transfer and exit 23\n",
+                )
                 return Ok(())
             },
         }

@@ -18,10 +18,31 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       required: |-
         hirsel.ai/ssh@1/laws/openssh_security_key_binding
+        hirsel.ai/ssh@1/client/agreement_and_encoding
+        hirsel.ai/ssh@1/client/channel_environment
+        hirsel.ai/ssh@1/client/gcm_frames
+        hirsel.ai/ssh@1/client/initial_negotiation
+        hirsel.ai/ssh@1/client/openssh_identity
+        hirsel.ai/ssh@1/client/packet_bounds
+        hirsel.ai/ssh@1/client/rsa_selection
+        hirsel.ai/ssh@1/laws/host_pins
+        hirsel.ai/ssh@1/laws/sk1_keygen_table
+        hirsel.ai/ssh@1/laws/sk2_refused_kinds_are_a_type
+        hirsel.ai/ssh@1/laws/sk3_exact_blobs
+        hirsel.ai/ssh@1/laws/sk4_lines_stand_alone
+        hirsel.ai/ssh@1/laws/sk5_options_refused
+        hirsel.ai/ssh@1/laws/sk6_type_mismatch
+        hirsel.ai/ssh@1/laws/sk7_small_order_keys
+        hirsel.ai/ssh@1/laws/ss1_table_verifies
+        hirsel.ai/ssh@1/laws/ss2_exact_binding
+        hirsel.ai/ssh@1/laws/ss3_refused_signature_kinds
+        hirsel.ai/ssh@1/laws/ss4_strict_blobs
+        hirsel.ai/ssh@1/laws/ss5_openssh_signing
+        hirsel.ai/ssh@1/laws/ss7_no_torsion_forgery
       floors: '{".":13}'
       corpus: |-
         . --exact hirsel.ai/ssh@1/laws/openssh_security_key_binding

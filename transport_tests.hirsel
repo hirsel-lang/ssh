@@ -43,12 +43,8 @@ fn gcm_frames() -> Result[(), ()] {
         } else {
             hex_bytes("00000010c0b2403c4f636f6b0149cddab0f89115e84adfaa7667bc79e301c7ab1f720d49")
         }
-        let mut d = Direction(
-            key: std.list.filled(16 + width * 16, 0u8),
-            nonce: std.list.filled(12, 0u8),
-            traffic: 0,
-            sequence: 0,
-        )
+        let mut d = result
+            .unwrap(protected(std.list.filled(16 + width * 16, 0u8), std.list.filled(12, 0u8)))
         for n in 0u64 .. list.len(b) {
             assert(unpack(mut d, list.slice(b, 0, n)) == Error(Truncated))
         }

@@ -248,13 +248,8 @@ fn derive(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Bytes {
     out
 }
 
-fn direction(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Direction {
-    Direction(
-        key: derive(k, h, id, label + 2, size),
-        nonce: derive(k, h, id, label, 12),
-        traffic: 0,
-        sequence: 0,
-    )
+fn direction(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Result[Direction, Failure] {
+    protected(derive(k, h, id, label + 2, size), derive(k, h, id, label, 12))
 }
 
 fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, Failure] waits {
@@ -341,8 +336,8 @@ fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] 
     if initial {
         t.id = clone(h)
     }
-    let tx = direction(k, h, t.id, b'A', suite.tx)
-    let rx = direction(k, h, t.id, b'B', suite.rx)
+    let tx = direction(k, h, t.id, b'A', suite.tx)?
+    let rx = direction(k, h, t.id, b'B', suite.rx)?
     curve.zero_bytes(mut k)
     send_packet(mut t, message(21), until)?
     t.tx = take tx

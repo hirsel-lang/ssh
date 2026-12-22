@@ -67,24 +67,43 @@ fn entropy(random: Random, n: u64) -> Bytes {
     b
 }
 
+type Cipher {
+    key: Secret[Bytes],
+    alg: AeadAlg,
+    nonce: Bytes
+}
+
 type Direction {
-    key: Bytes,
-    nonce: Bytes,
+    cipher: Option[Cipher],
     traffic: u64,
     sequence: u64
 }
 
 fn plain() -> Direction {
-    Direction(key: list.new(), nonce: list.new(), traffic: 0, sequence: 0)
+    Direction(cipher: None, traffic: 0, sequence: 0)
+}
+
+fn protected(take key: Bytes, take nonce: Bytes) -> Result[Direction, Failure] {
+    let (alg, uses) = if list.len(key) == 32 {
+        (Aes256Gcm, "aead(aes256-gcm)")
+    } else {
+        (Aes128Gcm, "aead(aes128-gcm)")
+    }
+    let sealed = secret.seal(take key, uses) ?=> |_| Integrity
+    Ok(Direction(
+        cipher: Some(Cipher(key: take sealed, alg, nonce: take nonce)),
+        traffic: 0,
+        sequence: 0,
+    ))
 }
 
 fn advance(mut d: Direction, size: u64) -> Result[(), Failure] {
     if d.sequence >= 4294967295 {
         return Error(Limit)
     }
-    if list.len(d.key) != 0 {
-        let invocation: u64 = list.word_be(d.nonce, 4)
-        list.set_word_be(mut d.nonce, 4, int.wrapping_add(invocation, 1u64))
+    if let Some(mut c) = d.cipher {
+        let invocation: u64 = list.word_be(c.nonce, 4)
+        list.set_word_be(mut c.nonce, 4, int.wrapping_add(invocation, 1u64))
     }
     d.sequence += 1
     d.traffic += size
@@ -96,26 +115,37 @@ fn frame(mut d: Direction, random: Random, payload: Bytes) -> Result[Bytes, Fail
     if n == 0 || n > MAX_PACKET - 20 {
         return Error(Limit)
     }
-    let clear = list.len(d.key) == 0
-    let pad = if clear {
+    let pad = if option.is_none(d.cipher) {
         4 + (8 - (n + 9) % 8) % 8
     } else {
         4 + (16 - (n + 5) % 16) % 16
     }
-    let mut b: Bytes = list.new()
+    let mut body: Bytes = list.with_capacity(5 + n + pad)
     let size: u32 = int.narrow(1 + n + pad)
-    list.put_word_be(mut b, size)
-    let mut body = message(int.narrow(pad))
+    list.put_word_be(mut body, size)
+    list.push(mut body, int.narrow(pad))
     list.append(mut body, payload)
     list.append(mut body, entropy(random, pad))
-    if clear {
-        list.append(mut b, body)
-    } else {
-        let encrypted = std.tls_aead.aes_gcm_seal(d.key, d.nonce, b, body) ?=> |_| Integrity
-        list.append(mut b, encrypted)
+    let packet = match view d.cipher {
+        None => take body,
+        Some(c) => {
+            let length = list.slice(body, 0, 4)
+            let mut sealed: Bytes = list.with_capacity(list.len(body) + 16)
+            list.append(mut sealed, length)
+            let _ = secret.aead_seal(
+                c.key,
+                c.alg,
+                Public(clone(c.nonce)),
+                length,
+                list.slice(body, 4, list.len(body)),
+                mut sealed,
+            )
+                ?=> |_| Integrity
+            take sealed
+        },
     }
-    advance(mut d, list.len(b))?
-    Ok(take b)
+    advance(mut d, list.len(packet))?
+    Ok(take packet)
 }
 
 fn frame_size(d: Direction, header: Bytes) -> Result[u64, Failure] {
@@ -124,7 +154,7 @@ fn frame_size(d: Direction, header: Bytes) -> Result[u64, Failure] {
     if n > MAX_PACKET {
         return Error(Limit)
     }
-    if list.len(d.key) == 0 {
+    if option.is_none(d.cipher) {
         if n < 12 || (n + 4) % 8 != 0 {
             return Error(Protocol)
         }
@@ -143,10 +173,19 @@ fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
     }
     end(b, n)?
     let raw = list.slice(b, 4, n)
-    let body = if list.len(d.key) == 0 {
-        clone(raw)
+    let mut body: Bytes = list.with_capacity(list.len(raw))
+    if let Some(c) = view d.cipher {
+        let _ = secret.aead_open(
+            c.key,
+            c.alg,
+            Public(clone(c.nonce)),
+            list.slice(b, 0, 4),
+            raw,
+            mut body,
+        )
+            ?=> |_| Integrity
     } else {
-        std.tls_aead.aes_gcm_open(d.key, d.nonce, list.slice(b, 0, 4), raw) ?=> |_| Integrity
+        list.append(mut body, raw)
     }
     let pad: u64 = int.widen(body[0])
     if pad < 4 || pad + 1 >= list.len(body) {

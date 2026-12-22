@@ -1,0 +1,279 @@
+fn is_ok(r: Result[sig.Verified, sig.SshsigError]) -> bool {
+    match r {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+// Catches a published signature refused or read with the wrong key, a namespace or message
+// not bound, and an algorithm this package does not verify reported as anything but its kind.
+@test
+fn published_signatures() -> Result[(), ()] {
+    for row in openssh_vectors.signatures() {
+        let key = result.unwrap(ssh.parse_line(row.key))
+        let Ok(parsed) = sig.parse(string.as_bytes(row.sig)) else {
+            fail("\(row.name): not read")
+        }
+        let msg = string.as_bytes(row.msg)
+        let got = sig.verify(parsed, row.namespace, msg)
+        if row.kind != "" {
+            let Error(Unsupported(kind: kind)) = got else {
+                fail("\(row.name): not refused as unsupported")
+            }
+            assert(kind == row.kind && key == Unsupported(kind: clone(row.kind)))
+            continue
+        }
+        let Ok(verified) = got else {
+            fail("\(row.name): refused")
+        }
+        assert(verified.key == key)
+        for other in ["\(row.namespace)s", clone(string.slice(row.namespace, 1, 7)), "git"] {
+            let Error(Namespace) = sig.verify(parsed, other, msg) else {
+                fail("\(row.name): accepted in namespace \(other)")
+            }
+        }
+        let Error(
+            BadSignature,
+        ) = sig.verify(parsed, row.namespace, list.slice(msg, 1, list.len(msg))) else {
+            fail("\(row.name): accepted for another message")
+        }
+    }
+    Ok(())
+}
+
+// The throwaway key of laws/ss5_openssh_signing. Namespace lengths 143 to 145 fill the last
+// base64 line exactly, with each padding, and 146 starts another. Ed25519 signing is
+// deterministic, so equal text is what a stock ssh-keygen writes and accepts.
+@test
+fn signatures_match_ssh_keygen() -> Result[(), ()] {
+    let mut der: Bytes = list.new()
+    assert(std.hex.decode(
+        mut der,
+        b"302e020100300506032b657004220420182e1f66579280b89da5ee31e24365921f882cade437fcca3151f4c002364b91",
+    ))
+    let random = provide.random(0)
+    let key = result.unwrap(secret.seal(take der, "sign(ed25519)"))
+    for row in openssh_vectors.wrapped() {
+        let mut namespace = string.new()
+        for _ in 0u64 .. row.length {
+            string.push(mut namespace, "n")
+        }
+        let mut out = string.from("kept")
+        let n = result.unwrap(sig.sign(key, random, namespace, b"", mut out))
+        assert(out == "kept\(row.sig)" && n == string.byte_len(row.sig))
+        assert(is_ok(sig.verify(
+            result.unwrap(sig.parse(string.as_bytes(row.sig))),
+            namespace,
+            b"",
+        )))
+    }
+    let mut msg: Bytes = list.new()
+    for i in 0u64 .. 256 {
+        list.push(mut msg, (int.narrow(i) : u8))
+    }
+    let mut out = string.new()
+    let _ = result.unwrap(sig.sign(key, random, "git", msg, mut out))
+    assert(out == openssh_vectors.BINARY_SIG)
+    Ok(())
+}
+
+fn accepted(b: Bytes, row: openssh_vectors.Signed) -> bool {
+    match sig.parse(b) {
+        Ok(s) => is_ok(sig.verify(s, row.namespace, string.as_bytes(row.msg))),
+        Error(_) => false,
+    }
+}
+
+// Catches a field or a stretch of armor that no check covers. Only the final line feed is
+// optional.
+@test
+fn every_cut_and_altered_signature_is_refused() -> Result[(), ()] {
+    for row in openssh_vectors.signatures() {
+        if row.kind != "" {
+            continue
+        }
+        let text = string.as_bytes(row.sig)
+        let n = list.len(text)
+        let mut digits: Bytes = list.new()
+        for c in list.slice(text, 30, n - 28) {
+            if c != b'\n' {
+                list.push(mut digits, c)
+            }
+        }
+        let mut blob: Bytes = list.new()
+        assert(std.base64.decode(mut blob, digits))
+        assert(
+            accepted(text, row) && accepted(blob, row) && accepted(list.slice(text, 0, n - 1), row),
+        )
+        for at in 0u64 .. n {
+            assert(at == n - 1 || !accepted(list.slice(text, 0, at), row))
+            for flip in [1u8, 32u8, 128u8] {
+                let mut altered: Bytes = clone(text)
+                altered[at] ^= flip
+                if accepted(altered, row) {
+                    fail("\(row.name): armor byte \(at) altered by \(flip)")
+                }
+            }
+        }
+        for at in 0u64 .. list.len(blob) {
+            assert(!accepted(list.slice(blob, 0, at), row))
+            for flip in [1u8, 32u8, 128u8, 255u8] {
+                let mut altered: Bytes = clone(blob)
+                altered[at] ^= flip
+                if accepted(altered, row) {
+                    fail("\(row.name): byte \(at) altered by \(flip)")
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The decoded key of a known_hosts or authorized_keys line, empty when it has none.
+fn last_blob(line: String) -> Bytes {
+    let mut blob: Bytes = list.new()
+    let Some(at) = string.find(line, 0, " AAAA") else {
+        return blob
+    }
+    let b = string.as_bytes(line)
+    let mut end = at + 1
+    while end < list.len(b) && b[end] != b' ' {
+        end += 1
+    }
+    let _ = std.base64.decode(mut blob, list.slice(b, at + 1, end))
+    blob
+}
+
+fn trust(text: String, name: String, port: u16, blob: Bytes) -> Result[(), hosts.HostError] {
+    let policy = hosts.known_hosts(text, name, port)?
+    hosts.check(policy, blob)
+}
+
+// OpenSSH's hostkeys_foreach table. OpenSSH skips an invalid line and this package refuses
+// the file when that line names the host.
+@test
+fn published_known_hosts() -> Result[(), ()] {
+    let names = ["prometheus.example.com", "sisyphus.example.com", "192.0.2.1", "2001:db8::1"]
+    let rows = openssh_vectors.host_lines()
+    let mut plain = string.new()
+    for row in rows {
+        for i in 0u64 .. 4 {
+            let name = names[i]
+            let applies = string.as_bytes(row.matches)[i] == b'1'
+            let want: Result[(), hosts.HostError] = if !applies {
+                Error(UnknownHost)
+            } else if row.status == "key" {
+                Ok(())
+            } else if row.status == "revoked" {
+                Error(RevokedKey)
+            } else if row.status == "authority" {
+                Error(CertificateAuthority)
+            } else {
+                Error(InvalidHosts)
+            }
+            let blob = last_blob(row.line)
+            if trust(row.line, name, 22, blob) != want {
+                fail("\(name): \(row.line)")
+            }
+            assert(trust(row.line, name, 2022, blob) == Error(UnknownHost))
+        }
+        if row.status == "key" || row.status == "revoked" {
+            string.push(mut plain, row.line)
+            string.push(mut plain, "\n")
+        }
+    }
+    for i in 0u64 .. 4 {
+        for key in rows {
+            if key.status != "key" && key.status != "revoked" {
+                continue
+            }
+            let blob = last_blob(key.line)
+            let mut want: Result[(), hosts.HostError] = Error(ChangedKey)
+            for row in rows {
+                if string.as_bytes(row.matches)[i] == b'1' && last_blob(row.line) == blob {
+                    want = if row.status == "revoked" {
+                        Error(RevokedKey)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+            if trust(plain, names[i], 22, blob) != want {
+                fail("whole file, \(names[i]): \(key.line)")
+            }
+        }
+    }
+    Ok(())
+}
+
+// Catches a wildcard, negation, port or letter-case rule that differs from ssh-keygen -F.
+@test
+fn host_patterns_match_ssh_keygen() -> Result[(), ()] {
+    let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK5oQvgoepbrCrBxCzj33T48lsNrdXG8K1kFXdllFTxv"
+    let blob = last_blob(line)
+    let hosts_asked = openssh_vectors.pattern_hosts()
+    for row in openssh_vectors.patterns() {
+        for i in 0u64 .. list.len(hosts_asked) {
+            let (name, port) = view hosts_asked[i]
+            let want: Result[(), hosts.HostError] = if string.as_bytes(row.matches)[i] == b'1' {
+                Ok(())
+            } else {
+                Error(UnknownHost)
+            }
+            if trust("\(row.patterns) \(line)", name, port, blob) != want {
+                fail("\(row.patterns) against \(name) port \(port)")
+            }
+        }
+    }
+    Ok(())
+}
+
+// Catches options dropped from a key, a key found inside a quoted option, and a certificate
+// read as the key it certifies. The option strings are the valid ones of OpenSSH's authopt
+// tests.
+@test
+fn published_authorized_keys() -> Result[(), ()] {
+    let got = ssh.parse_lines(openssh_vectors.AUTHORIZED_KEYS)
+    let plain = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti"
+    assert(
+        list.len(got) == 5
+            && got[0] == ssh.parse_line(plain)
+            && got[1] == Error(Options)
+            && got[2] == Error(Options)
+            && got[3] == Error(Options)
+            && got[4] == Ok(Unsupported(kind: "ecdsa-sha2-nistp256")),
+    )
+    let keys = ssh.parse_lines(openssh_vectors.PUBLIC_KEYS)
+    assert(
+        list.len(keys) == 4
+            && keys[0] == Ok(Unsupported(kind: "ssh-ed25519-cert-v01@openssh.com"))
+            && keys[1] == Ok(Unsupported(kind: "sk-ssh-ed25519-cert-v01@openssh.com")),
+    )
+    for i in 2u64 .. 4 {
+        let Ok(SkEd25519(key: _, application: application)) = view keys[i] else {
+            fail("security key not read")
+        }
+        assert(application == "ssh:")
+    }
+    for options in [
+        "restrict",
+        "cert-authority",
+        "no-pty",
+        "tunnel=\"1\"",
+        "command=\"/bin/true\"",
+        "principals=\"gregor,josef,K\"",
+        "restrict,from=\"127.0.0.0/8\",restrict",
+        "environment=\"foo=1\",environment=\"bar=2\"",
+        "permitopen=\"foo:123\",permitopen=\"bar:*\"",
+        "command=\"echo \\\"a b\\\" c\"", "command=\"x \(plain)\"",
+    ] {
+        for gap in [" ", "\t", "  \t"] {
+            if ssh.parse_line("\(options)\(gap)\(plain) user@host") != Error(Options) {
+                fail(options)
+            }
+        }
+        assert(ssh.parse_line(options) == Error(Malformed))
+    }
+    assert(ssh.parse_line("command=\"x \(plain)") == Error(Malformed))
+    Ok(())
+}

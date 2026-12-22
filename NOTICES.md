@@ -2,6 +2,32 @@
 
 OpenSSH 9.6p1 PROTOCOL.u2f and PROTOCOL.sshsig. The existing two security key signatures are checked against independently changed flags, counter, application and signature. Protocol facts only.
 
+`openssh_vectors.hirsel` holds public cases from OpenSSH portable 10.2p1, commit
+`d01efaa1c9ed84fd9011201dbc3c7cb0a82bcee3`:
+
+- `regress/unittests/hostkeys/testdata/known_hosts` with the expected results of
+  `test_iterate.c` (placed in the public domain).
+- `regress/unittests/sshsig/testdata`: the signatures, public keys, message and namespace.
+  The private keys are not included.
+- The option strings of `regress/unittests/authopt/tests.c`, in `conformance_laws.hirsel`
+  (placed in the public domain).
+
+The rest of OpenSSH is under the BSD-style terms of its `LICENCE` file. The host pattern
+results and the wrapped signatures are the output of a stock OpenSSH_10.2p1 `ssh-keygen`,
+signing with the throwaway key in `laws.hirsel`.
+
+Differences from OpenSSH, on purpose: a `known_hosts` line that names the host but is
+invalid refuses the file, where OpenSSH skips the line; a matching `@cert-authority` line
+is a refusal; a host on another port never matches an entry without its port. RSA, DSA,
+ECDSA, ECDSA security-key and WebAuthn signatures parse and are `Unsupported`.
+
+# RustCrypto ssh-key
+
+The `sshsig_*` signatures, public keys and `authorized_keys` example of
+[RustCrypto/SSH](https://github.com/RustCrypto/SSH) `ssh-key/tests/examples`, commit
+`34e2b5557e5765a028669b74a6c9701edbdf4241`, used under the MIT licence in
+`LICENSE-RUSTCRYPTO-SSH`. No private key is included.
+
 # X25519
 
 The RFC 7748 routines in curve.hirsel are from the Hirsel toolchain.

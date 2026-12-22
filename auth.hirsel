@@ -52,7 +52,7 @@ pub fn identities(mut a: Agent, until: Until) -> Result[List[Bytes], Failure] wa
     Ok(take keys)
 }
 
-fn agent_sign(
+pkg fn agent_sign(
     mut a: Agent,
     key: Bytes,
     alg: String,

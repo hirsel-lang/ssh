@@ -45,3 +45,8 @@ and a fourth argument containing the expected advertisement as hex,
 obtained by piping `printf 0000` into the same local `git-upload-pack`
 command and hex-encoding stdout without line breaks. The driver compares
 the advertisement, sends a flush and checks exit status zero.
+
+The `sign` and `sign-agent` modes need only the account and mode arguments.
+They write an armored signature for `example tag` followed by LF. Verify
+with `ssh-keygen -Y verify`, namespace `git`, and an allowed-signers file
+containing the corresponding test public key.

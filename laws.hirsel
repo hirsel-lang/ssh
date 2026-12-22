@@ -16,8 +16,7 @@
 // `ssh-keygen -vv -Y verify` printed Good for each, with "counter = 305419896, flags =
 // 0x01" for EDSK_MSG_SIG and "flags = 0x00" for EDSK0_MSG_SIG. `ssh-keygen -l -E sha256`
 // printed the fingerprints in key_rows. The public keys in key_rows were read from the
-// .pub blobs with Python's struct module. The ed private seed, for SS5 once
-// secret.public_key lands, is 182e1f66579280b89da5ee31e24365921f882cade437fcca3151f4c002364b91.
+// .pub blobs with Python's struct module.
 const ED_LINE: String =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK5oQvgoepbrCrBxCzj33T48lsNrdXG8K1kFXdllFTxv"
 
@@ -684,5 +683,26 @@ fn host_pins() -> Result[(), ()] {
             && trust("\(hashed)\n@revoked repo.example ssh-ed25519 AA==", 22, key)
                 == Error(InvalidHosts),
     )
+    Ok(())
+}
+
+@test
+fn ss5_openssh_signing() -> Result[(), ()] {
+    let der = hex_bytes(
+        "302e020100300506032b657004220420182e1f66579280b89da5ee31e24365921f882cade437fcca3151f4c002364b91",
+    )
+    let random = provide.random(0)
+    let denied = result.unwrap(secret.seal(clone(der), "mac"))
+    let key = result.unwrap(secret.seal(take der, "sign(ed25519)"))
+    let mut out = string.new()
+    assert(
+        match sig.sign(denied, random, "git", b"commit", mut out) {
+            Error(Sign(Denied)) => true,
+            _ => false,
+        },
+    )
+    assert(string.byte_len(out) == 0)
+    let n = result.unwrap(sig.sign(key, random, "file", b"hello hirsel\n", mut out))
+    assert(out == ED_MSG_SIG && n == string.byte_len(ED_MSG_SIG))
     Ok(())
 }

@@ -123,6 +123,8 @@ pub type SshsigError: send = Malformed | TooLarge | Version | Hash | Namespace
 pub const MAX_SIG: u64 = 16384
 pub const USER_PRESENT: u8 = 1
 pub fn signed_data(namespace: String, hash: SshsigHash, msg: Bytes) -> Bytes
+pub fn sign(key: Secret[Bytes], random: Random, namespace: String, msg: Bytes, mut out: String) -> Result[u64, SshsigError]
+pub fn sign_agent(mut agent: client.Agent, blob: Bytes, namespace: String, msg: Bytes, mut out: String, until: Until) -> Result[u64, client.Failure] waits
 pub fn parse(armored_or_binary: Bytes) -> Result[Sshsig, SshsigError]
 pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, SshsigError]
 ```
@@ -184,10 +186,11 @@ of the blob in lines, LF, and `-----END SSH SIGNATURE-----`, with one optional f
    default), signs `signed_data` with `secret.sign(key, Ed25519, …)`, and appends the
    armored form, base64 lines of 70 characters as `ssh-keygen` writes them. It returns the
    bytes appended. An empty namespace is `Namespace`. A refusal from `secret` is
-   `Sign(e)`. An error leaves `out` at its entry length. Ed25519 draws nothing, so `sign`
-   passes `secret.sign` a `Random` that supplies no draw. `sign` and law SS5 land with
-   the `secret.public_key` of [TLS-5](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/tls.md#tls-5-secrets) (slice K2);
-   until then the module has no `sign`.
+   `Sign(e)`. An error leaves `out` at its entry length. Ed25519 draws nothing
+   from the supplied Random. The namespace must fit the 16384-byte signature
+   blob with its 170-byte envelope. `sign_agent` uses a selected Ed25519
+   identity and verifies the returned signature before appending anything.
+   Both functions use namespace `git` when signing commits and tags for Git.
 
 - **Authority.** Verification needs none. Signing uses the key's `sign(ed25519)` use
   ([secrets](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/tls.md#tls-5-secrets)).

@@ -9,6 +9,21 @@ pub fn main(
     let until = At(c, host.mono_ns(c) + 60000000000)
     let user = option.unwrap(args.get(argv, 0))
     let mode = option.unwrap(args.get(argv, 1))
+    if mode == "sign" || mode == "sign-agent" {
+        let msg = b"example tag\n"
+        let mut sig = string.new()
+        if mode == "sign" {
+            let _ = ssh.sig.sign(key, r, "git", msg, mut sig) ?=> |_| Signing
+        } else {
+            let socket = host.connect_unix(n, "test", "agent", until) ?=> |_| AgentFailure
+            let mut a = ssh.client.agent(take socket)
+            let mut ids = ssh.client.identities(mut a, until)?
+            assert(list.len(ids) == 1)
+            let _ = ssh.sig.sign_agent(mut a, ids[0], "git", msg, mut sig, until)?
+        }
+        let _ = stdout.write(out, sig)
+        return Ok(())
+    }
     let pins = option.unwrap(args.get(argv, 2))
     let policy = ssh.hosts.known_hosts(pins, "loop.example", 22222) ?=> |e| Host(e)
     let signer = if mode == "agent" {

@@ -41,6 +41,14 @@ In the public key and detached signature API, only `ssh-ed25519` and `sk-ssh-ed2
 ECDSA, certificates and every other kind parse to `Unsupported(kind)`, a variant no
 verifier takes.
 
+## Signing commits and tags
+
+For Git's `gpg.format=ssh`, call
+`ssh.sig.sign(key, random, "git", msg, mut out)` with a PKCS#8 Ed25519
+signing secret or
+`ssh.sig.sign_agent(mut agent, blob, "git", msg, mut out, until)`
+with an agent identity. Both append an armored SSH signature to a string.
+
 ## Verifying a signature
 
 ```hirsel

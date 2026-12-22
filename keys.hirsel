@@ -42,7 +42,7 @@ fn mpint(mut b: Bytes, value: Bytes) {
     }
 }
 
-fn verify(algorithm: String, key: Bytes, data: Bytes, signature: Bytes) -> Result[(), Failure] {
+pkg fn verify(algorithm: String, key: Bytes, data: Bytes, signature: Bytes) -> Result[(), Failure] {
     if list.len(key) > ssh.MAX_BLOB || list.len(signature) > ssh.MAX_BLOB {
         return Error(Limit)
     }

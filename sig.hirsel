@@ -1,4 +1,4 @@
-//! OpenSSH `PROTOCOL.sshsig` detached signature parsing and verification.
+//! OpenSSH `PROTOCOL.sshsig` detached signature parsing, signing and verification.
 //!
 //! Parses armored `Sshsig` blocks (`parse`), builds the signed-data envelope
 //! (`signed_data`), and verifies Ed25519 and FIDO/SK signatures (`verify`).
@@ -299,4 +299,88 @@ pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, Ss
         return Error(BadSignature)
     }
     Ok(Verified(key: clone(sig.key), sk: sig.sk))
+}
+
+fn armor(key: Bytes, namespace: String, signature: Bytes, mut out: String) -> u64 {
+    let mut blob: Bytes = clone(b"SSHSIG")
+    list.put_word_be(mut blob, 1u32)
+    ssh.put_string(mut blob, key)
+    ssh.put_string(mut blob, string.as_bytes(namespace))
+    ssh.put_string(mut blob, b"")
+    ssh.put_string(mut blob, b"sha512")
+    ssh.put_string(mut blob, signature)
+    let mut digits = string.new()
+    std.base64.encode(mut digits, blob)
+    let start = string.byte_len(out)
+    string.push(mut out, BEGIN)
+    string.push(mut out, "\n")
+    let mut at = 0u64
+    let n = string.byte_len(digits)
+    while at < n {
+        let next = if at + 70 < n {
+            at + 70
+        } else {
+            n
+        }
+        string.push(mut out, string.slice(digits, at, next))
+        string.push(mut out, "\n")
+        at = next
+    }
+    string.push(mut out, END)
+    string.push(mut out, "\n")
+    string.byte_len(out) - start
+}
+
+// The v1 envelope with a 51-byte key and an 83-byte signature.
+const ED_OVERHEAD: u64 = 170
+
+/// Appends an armored SHA-512 SSHSIG. Use namespace "git" for commits and tags.
+pub fn sign(
+    key: Secret[Bytes],
+    random: Random,
+    namespace: String,
+    msg: Bytes,
+    mut out: String,
+) -> Result[u64, SshsigError] {
+    if string.byte_len(namespace) == 0 {
+        return Error(Namespace)
+    }
+    if string.byte_len(namespace) > MAX_SIG - ED_OVERHEAD {
+        return Error(TooLarge)
+    }
+    let mut pk: Bytes = list.with_capacity(32)
+    let _ = secret.public_key(key, Ed25519, mut pk) ?=> Sign
+    let mut blob: Bytes = list.new()
+    let _ = ssh.encode(Ed25519(take pk), mut blob) ?=> Key
+    let data = signed_data(namespace, Sha512, msg)
+    let mut raw: Bytes = list.with_capacity(64)
+    let _ = secret.sign(key, Ed25519, random, data, mut raw) ?=> Sign
+    let mut signature: Bytes = list.new()
+    ssh.put_string(mut signature, b"ssh-ed25519")
+    ssh.put_string(mut signature, raw)
+    Ok(armor(blob, namespace, signature, mut out))
+}
+
+/// As sign, with a selected Ed25519 public key and a connected agent.
+pub fn sign_agent(
+    mut agent: client.Agent,
+    blob: Bytes,
+    namespace: String,
+    msg: Bytes,
+    mut out: String,
+    until: Until,
+) -> Result[u64, client.Failure] waits {
+    if string.byte_len(namespace) == 0 {
+        return Error(Protocol)
+    }
+    if string.byte_len(namespace) > MAX_SIG - ED_OVERHEAD {
+        return Error(Limit)
+    }
+    let Ok(Ed25519(_)) = ssh.parse_blob(blob) else {
+        return Error(Algorithm)
+    }
+    let data = signed_data(namespace, Sha512, msg)
+    let signature = client.agent_sign(mut agent, blob, "ssh-ed25519", data, until)?
+    client.verify("ssh-ed25519", blob, data, signature)?
+    Ok(armor(blob, namespace, signature, mut out))
 }

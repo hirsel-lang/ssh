@@ -1,0 +1,333 @@
+const WINDOW: u64 = 2097152
+
+const PACKET: u64 = 32768
+
+pub type Exit: key + send = Status(u32) | Signal(Bytes, bool) | Missing
+
+pub type Event: key + send = Stdout(Bytes) | Stderr(Bytes) | Writable | Eof | Finished(Exit)
+
+pub opaque type Command {
+    t: Transport,
+    peer: u32,
+    credit: u64,
+    packet: u64,
+    remaining: u64,
+    sent_eof: bool,
+    got_eof: bool,
+    exit: Exit,
+    closed: bool
+}
+
+fn addressed(tag: u8, peer: u32) -> Bytes {
+    let mut b = message(tag)
+    list.put_word_be(mut b, peer)
+    b
+}
+
+fn recipient(b: Bytes, mut i: u64) -> Result[(), Failure] {
+    if word(b, mut i)? != 0 {
+        return Error(Protocol)
+    }
+    Ok(())
+}
+
+fn connection_message(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+    loop {
+        let b = incoming(mut t, until)?
+        let mut i = 1u64
+        if b[0] == 80 {
+            let _ = field(b, mut i)?
+            if byte(b, mut i)? != 0 {
+                send_packet(mut t, message(82), until)?
+            }
+        } else if b[0] == 90 {
+            let _ = field(b, mut i)?
+            let peer = word(b, mut i)?
+            let _ = word(b, mut i)?
+            let _ = word(b, mut i)?
+            let mut denied = addressed(92, peer)
+            list.put_word_be(mut denied, 1u32)
+            ssh.put_string(mut denied, b"")
+            ssh.put_string(mut denied, b"")
+            send_packet(mut t, denied, until)?
+        } else {
+            return Ok(take b)
+        }
+    }
+}
+
+fn add_credit(mut credit: u64, b: Bytes, mut i: u64) -> Result[(), Failure] {
+    let n: u64 = int.widen(word(b, mut i)?)
+    end(b, i)?
+    if credit + n > 4294967295 {
+        return Error(Window)
+    }
+    credit += n
+    Ok(())
+}
+
+/// The command is an exact remote shell command. Quote any variable arguments before use.
+pub fn execute(
+    take session: Session,
+    command: String,
+    until: Until,
+) -> Result[Command, Failure] waits {
+    let n = string.byte_len(command)
+    if n == 0 || n > 32768 || list.find_byte(string.as_bytes(command), 0, n, 0) != None {
+        return Error(Protocol)
+    }
+    let Session(transport: take channel) = take session
+    let mut t = take channel
+    let mut req = message(90)
+    ssh.put_string(mut req, b"session")
+    list.put_word_be(mut req, 0u32)
+    list.put_word_be(mut req, (int.narrow(WINDOW) : u32))
+    list.put_word_be(mut req, (int.narrow(PACKET) : u32))
+    send_packet(mut t, req, until)?
+    let reply = connection_message(mut t, until)?
+    let mut i = 1u64
+    recipient(reply, mut i)?
+    if reply[0] == 92 {
+        return Error(Refused)
+    }
+    if reply[0] != 91 {
+        return Error(Protocol)
+    }
+    let peer = word(reply, mut i)?
+    let mut credit: u64 = int.widen(word(reply, mut i)?)
+    let packet: u64 = int.widen(word(reply, mut i)?)
+    if packet == 0 {
+        return Error(Window)
+    }
+    end(reply, i)?
+    let mut run = addressed(98, peer)
+    ssh.put_string(mut run, b"exec")
+    list.push(mut run, 1u8)
+    ssh.put_string(mut run, string.as_bytes(command))
+    send_packet(mut t, run, until)?
+    loop {
+        let b = connection_message(mut t, until)?
+        let mut at = 1u64
+        recipient(b, mut at)?
+        match b[0] {
+            93 => {
+                add_credit(mut credit, b, mut at)?
+            },
+            99 => {
+                end(b, at)?
+                break
+            },
+            100 => return Error(Refused),
+            _ => return Error(Protocol),
+        }
+    }
+    Ok(Command(
+        t: take t,
+        peer,
+        credit,
+        packet,
+        remaining: WINDOW,
+        sent_eof: false,
+        got_eof: false,
+        exit: Missing,
+        closed: false,
+    ))
+}
+
+/// Maximum stdin bytes accepted in one write at the current window.
+pub fn writable(c: Command) -> u64 {
+    if c.sent_eof || c.closed {
+        return 0
+    }
+    let n = if c.credit < c.packet {
+        c.credit
+    } else {
+        c.packet
+    }
+    if n < PACKET {
+        n
+    } else {
+        PACKET
+    }
+}
+
+/// Sends at most one packet. On zero credit, call receive to drain data and window updates.
+pub fn write(mut c: Command, data: Bytes, until: Until) -> Result[u64, Failure] waits {
+    if c.closed || c.sent_eof {
+        return Error(Closed)
+    }
+    let available = writable(c)
+    let n = if list.len(data) < available {
+        list.len(data)
+    } else {
+        available
+    }
+    if n == 0 {
+        return Ok(0)
+    }
+    c.closed = true
+    renew(mut c.t, until)?
+    let mut msg = addressed(94, c.peer)
+    ssh.put_string(mut msg, list.slice(data, 0, n))
+    send_packet(mut c.t, msg, until)?
+    c.credit -= n
+    c.closed = false
+    Ok(n)
+}
+
+pub fn finish_input(mut c: Command, until: Until) -> Result[(), Failure] waits {
+    if c.closed || c.sent_eof {
+        return Error(Closed)
+    }
+    c.closed = true
+    send_packet(mut c.t, addressed(96, c.peer), until)?
+    c.sent_eof = true
+    c.closed = false
+    Ok(())
+}
+
+/// Requests fresh traffic keys. Pending channel messages retain their original order.
+pub fn rekey(mut c: Command, until: Until) -> Result[(), Failure] waits {
+    if c.closed {
+        return Error(Closed)
+    }
+    if list.len(c.t.pending) != 0 {
+        return Error(WrongState)
+    }
+    c.closed = true
+    exchange(mut c.t, b"", until)?
+    c.closed = false
+    Ok(())
+}
+
+fn channel_request(
+    mut c: Command,
+    b: Bytes,
+    mut i: u64,
+    until: Until,
+) -> Result[(), Failure] waits {
+    let name = field(b, mut i)?
+    let want = byte(b, mut i)? != 0
+    let status = name == b"exit-status"
+    let signal = name == b"exit-signal"
+    if signal || status {
+        if c.exit != Missing {
+            return Error(Protocol)
+        }
+        if status {
+            c.exit = Status(word(b, mut i)?)
+        } else {
+            let sig = field(b, mut i)?
+            if !ssh.algorithm_name(sig) {
+                return Error(Protocol)
+            }
+            let core_dumped = byte(b, mut i)? != 0
+            let _ = field(b, mut i)?
+            let _ = field(b, mut i)?
+            c.exit = Signal(clone(sig), core_dumped)
+        }
+        end(b, i)?
+    }
+    if want {
+        let tag = if status || signal {
+            99u8
+        } else {
+            100u8
+        }
+        send_packet(mut c.t, addressed(tag, c.peer), until)?
+    }
+    Ok(())
+}
+
+fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+    let mut b = message(1)
+    list.put_word_be(mut b, 11u32)
+    ssh.put_string(mut b, b"")
+    ssh.put_string(mut b, b"")
+    send_packet(mut t, b, until)
+}
+
+fn next_event(mut c: Command, until: Until) -> Result[Event, Failure] waits {
+    loop {
+        let b = connection_message(mut c.t, until)?
+        let mut i = 1u64
+        recipient(b, mut i)?
+        match b[0] {
+            93 => {
+                add_credit(mut c.credit, b, mut i)?
+                if !c.sent_eof && c.credit > 0 {
+                    return Ok(Writable)
+                }
+            },
+            94 | 95 => {
+                if c.got_eof {
+                    return Error(Protocol)
+                }
+                let extended = b[0] == 95
+                if extended && word(b, mut i)? != 1 {
+                    return Error(Protocol)
+                }
+                let data = field(b, mut i)?
+                end(b, i)?
+                let n = list.len(data)
+                if n > PACKET || n > c.remaining {
+                    return Error(Window)
+                }
+                c.remaining -= n
+                if c.remaining <= WINDOW / 2 {
+                    let mut adjust = addressed(93, c.peer)
+                    let increment: u32 = int.narrow(WINDOW - c.remaining)
+                    list.put_word_be(mut adjust, increment)
+                    send_packet(mut c.t, adjust, until)?
+                    c.remaining = WINDOW
+                }
+                if extended {
+                    return Ok(Stderr(clone(data)))
+                }
+                return Ok(Stdout(clone(data)))
+            },
+            96 => {
+                end(b, i)?
+                if c.got_eof {
+                    return Error(Protocol)
+                }
+                c.got_eof = true
+                return Ok(Eof)
+            },
+            97 => {
+                end(b, i)?
+                send_packet(mut c.t, addressed(97, c.peer), until)?
+                disconnect(mut c.t, until)?
+                return Ok(Finished(clone(c.exit)))
+            },
+            98 => {
+                channel_request(mut c, b, mut i, until)?
+            },
+            _ => return Error(Protocol),
+        }
+    }
+}
+
+/// Read until an output, window, EOF or close event. A transport error ends the command.
+pub fn receive(mut c: Command, until: Until) -> Result[Event, Failure] waits {
+    if c.closed {
+        return Error(Closed)
+    }
+    c.closed = true
+    let event = next_event(mut c, until)?
+    if let Finished(_) = view event {
+        return Ok(clone(event))
+    }
+    c.closed = false
+    Ok(take event)
+}
+
+/// Abandon the command without waiting for its exit.
+pub fn close(mut c: Command, until: Until) -> Result[(), Failure] waits {
+    if c.closed {
+        return Ok(())
+    }
+    c.closed = true
+    send_packet(mut c.t, addressed(97, c.peer), until)?
+    disconnect(mut c.t, until)
+}

@@ -1,7 +1,32 @@
 # hirsel.ai/ssh
 
-OpenSSH public keys and SSH signatures for Hirsel. The package is `hirsel.ai/ssh@1`:
-pure Hirsel, `authority: []`, and it depends on `std@1` only.
+SSH clients, OpenSSH public keys and SSH signatures for Hirsel.
+`hirsel.ai/ssh@1` depends on `std@1` and `hirsel.ai/bitpack@1`.
+The caller supplies all streams, credentials, trust data, randomness and time.
+
+## Run one remote command
+
+```hirsel
+let policy = ssh.hosts.known_hosts(pins, "repo.example", 22)?
+let signer = ssh.client.ed25519_signer(take key)?
+let session = ssh.client.connect(take socket, random, clock, take policy, "git", take signer, until)?
+let mut cmd = ssh.client.execute(take session, "git-upload-pack 'owner/repo.git'", until)?
+```
+
+Use a connected socket and a PKCS#8 Ed25519 `Secret[Bytes]` with
+`sign(ed25519)`. For an agent, wrap its connected socket in `ssh.client.agent`,
+select a public blob from `identities`, and pass `ViaAgent(take agent, take blob)`.
+The command goes directly to the remote shell. Quote variable arguments.
+
+`write` returns the number of input bytes accepted. Drain `receive` when the
+window is empty and retry after `Writable`. Use `finish_input` for EOF and
+continue reading stdout and stderr until `Finished`. The
+[loopback consumer](interop/check.hirsel) exercises both directions.
+
+The [client profile](SPEC.md#client-transport) requires strict key exchange.
+It has functional interoperability checks and has not had a security audit.
+
+## Public keys and detached signatures
 
 - The root module `ssh` reads the public key blobs of
   [RFC 4253 §6.6](https://www.rfc-editor.org/rfc/rfc4253#section-6.6) and
@@ -12,7 +37,7 @@ pure Hirsel, `authority: []`, and it depends on `std@1` only.
   [PROTOCOL.sshsig](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig),
   the format `ssh-keygen -Y sign` writes.
 
-Only `ssh-ed25519` and `sk-ssh-ed25519@openssh.com` keys are read in full. RSA, DSA,
+In the public key and detached signature API, only `ssh-ed25519` and `sk-ssh-ed25519@openssh.com` keys are read in full. RSA, DSA,
 ECDSA, certificates and every other kind parse to `Unsupported(kind)`, a variant no
 verifier takes.
 

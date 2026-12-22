@@ -1,0 +1,288 @@
+pub opaque type Agent {
+    io: Stream
+}
+
+pub type Signer = Private(Secret[Bytes], Bytes) | ViaAgent(Agent, Bytes)
+
+pub opaque type Session {
+    transport: Transport
+}
+
+pub fn agent(take socket: Socket) -> Agent {
+    Agent(io: stream(take socket))
+}
+
+fn ask(mut a: Agent, request: Bytes, until: Until) -> Result[Bytes, Failure] waits {
+    let mut packet: Bytes = list.new()
+    ssh.put_string(mut packet, request)
+    write_to(mut a.io, packet, until)?
+    let mut b: Bytes = list.new()
+    read_to(mut a.io, mut b, 4, until)?
+    let mut i = 0u64
+    let size: u64 = int.widen(word(b, mut i)?)
+    if size == 0 || size > MAX_PACKET {
+        return Error(AgentFailure)
+    }
+    list.clear(mut b)
+    read_to(mut a.io, mut b, size, until)?
+    Ok(take b)
+}
+
+/// Returns wire key blobs in agent order. The caller selects the identity.
+pub fn identities(mut a: Agent, until: Until) -> Result[List[Bytes], Failure] waits {
+    let reply = ask(mut a, message(11), until)?
+    if reply[0] != 12 {
+        return Error(AgentFailure)
+    }
+    let mut at = 1u64
+    let n: u64 = int.widen(word(reply, mut at)?)
+    if n > 1024 {
+        return Error(Limit)
+    }
+    let mut keys: List[Bytes] = list.new()
+    for _ in 0u64 .. n {
+        let key = field(reply, mut at)?
+        if list.len(key) > ssh.MAX_BLOB {
+            return Error(Limit)
+        }
+        let _ = field(reply, mut at)?
+        list.push(mut keys, clone(key))
+    }
+    end(reply, at)?
+    Ok(take keys)
+}
+
+fn agent_sign(
+    mut a: Agent,
+    key: Bytes,
+    alg: String,
+    data: Bytes,
+    until: Until,
+) -> Result[Bytes, Failure] waits {
+    let mut req = message(13)
+    ssh.put_string(mut req, key)
+    ssh.put_string(mut req, data)
+    let flags = if alg == RSA512 {
+        4u32
+    } else if alg == RSA256 {
+        2u32
+    } else {
+        0u32
+    }
+    list.put_word_be(mut req, flags)
+    let reply = ask(mut a, req, until)?
+    if reply[0] != 14 {
+        return Error(AgentFailure)
+    }
+    let mut i = 1u64
+    let sig = field(reply, mut i)?
+    end(reply, i)?
+    Ok(clone(sig))
+}
+
+fn local_sign(
+    key: Secret[Bytes],
+    alg: String,
+    random: Random,
+    data: Bytes,
+) -> Result[Bytes, Failure] {
+    let kind: SignAlg = if alg == ED {
+        Ed25519
+    } else if alg == EC256 {
+        P256
+    } else if alg == RSA256 {
+        Rs256
+    } else {
+        return Error(Algorithm)
+    }
+    let mut raw: Bytes = list.with_capacity(1024)
+    let _ = secret.sign(key, kind, random, data, mut raw) ?=> |_| Signing
+    let mut sig: Bytes = list.new()
+    ssh.put_string(mut sig, string.as_bytes(alg))
+    if alg == EC256 {
+        if list.len(raw) != 64 {
+            return Error(Signing)
+        }
+        let mut pair: Bytes = list.new()
+        mpint(mut pair, list.slice(raw, 0, 32))
+        mpint(mut pair, list.slice(raw, 32, 64))
+        ssh.put_string(mut sig, pair)
+    } else {
+        ssh.put_string(mut sig, raw)
+    }
+    Ok(take sig)
+}
+
+/// Builds a signer from a PKCS#8 Ed25519 signing secret.
+pub fn ed25519_signer(take key: Secret[Bytes]) -> Result[Signer, Failure] {
+    let mut pk: Bytes = list.with_capacity(32)
+    let _ = secret.public_key(key, Ed25519, mut pk) ?=> |_| Signing
+    let mut blob: Bytes = list.new()
+    ssh.put_string(mut blob, string.as_bytes(ED))
+    ssh.put_string(mut blob, pk)
+    Ok(Private(take key, take blob))
+}
+
+fn extensions(b: Bytes) -> Result[Option[String], Failure] {
+    let mut i = 1u64
+    let n: u64 = int.widen(word(b, mut i)?)
+    if n > 256 {
+        return Error(Limit)
+    }
+    let mut algs: Option[String] = None
+    for _ in 0u64 .. n {
+        let name = field(b, mut i)?
+        if !ssh.algorithm_name(name) {
+            return Error(Protocol)
+        }
+        let value = field(b, mut i)?
+        if name == b"server-sig-algs" {
+            if algs != None {
+                return Error(Protocol)
+            }
+            algs = Some(names(value)?)
+        }
+    }
+    end(b, i)?
+    Ok(take algs)
+}
+
+fn user_algorithm(blob: Bytes, agent_key: bool, algs: Option[String]) -> Result[String, Failure] {
+    let mut i = 0u64
+    let kind = field(blob, mut i)?
+    let alg = if kind == b"ssh-rsa" {
+        if agent_key
+            && match view algs {
+                None => true,
+                Some(listed) => offered(listed, RSA512)
+            } {
+            RSA512
+        } else {
+            RSA256
+        }
+    } else if kind == string.as_bytes(ED) {
+        ED
+    } else if kind == string.as_bytes(EC256) {
+        EC256
+    } else if kind == string.as_bytes(EC384) && agent_key {
+        EC384
+    } else {
+        return Error(Algorithm)
+    }
+    if let Some(listed) = view algs {
+        if !offered(listed, alg) {
+            return Error(Algorithm)
+        }
+    }
+    Ok(alg)
+}
+
+fn bounded_blob(blob: Bytes) -> Result[Bytes, Failure] {
+    if list.len(blob) > ssh.MAX_BLOB {
+        return Error(Limit)
+    }
+    Ok(clone(blob))
+}
+
+fn authenticate(
+    mut t: Transport,
+    user: String,
+    take signer: Signer,
+    until: Until,
+) -> Result[(), Failure] waits {
+    let mut service = message(5)
+    ssh.put_string(mut service, b"ssh-userauth")
+    send_packet(mut t, service, until)?
+    let mut reply = incoming(mut t, until)?
+    let mut algs: Option[String] = None
+    if reply[0] == 7 {
+        algs = extensions(reply)?
+        reply = incoming(mut t, until)?
+    }
+    service[0] = 6
+    if reply != service {
+        return Error(Protocol)
+    }
+    let (key, via_agent) = match view signer {
+        Private(_, blob) => (bounded_blob(blob)?, false),
+        ViaAgent(_, blob) => (bounded_blob(blob)?, true),
+    }
+    let alg = user_algorithm(key, via_agent, algs)?
+    let mut req = message(50)
+    ssh.put_string(mut req, string.as_bytes(user))
+    ssh.put_string(mut req, b"ssh-connection")
+    ssh.put_string(mut req, b"publickey")
+    list.push(mut req, 1u8)
+    ssh.put_string(mut req, string.as_bytes(alg))
+    ssh.put_string(mut req, key)
+    let mut data: Bytes = list.new()
+    ssh.put_string(mut data, t.id)
+    list.append(mut data, req)
+    let sig = match take signer {
+        Private(take secret_key, _) => local_sign(secret_key, alg, t.random, data)?,
+        ViaAgent(take a, _) => {
+            let mut active = take a
+            agent_sign(mut active, key, alg, data, until)?
+        },
+    }
+    verify(alg, key, data, sig)?
+    ssh.put_string(mut req, sig)
+    send_packet(mut t, req, until)?
+    let mut final_info = false
+    loop {
+        let msg = incoming(mut t, until)?
+        if msg == message(52) {
+            return Ok(())
+        }
+        if final_info {
+            return Error(Protocol)
+        }
+        match msg[0] {
+            7 => {
+                let _ = extensions(msg)?
+                final_info = true
+            },
+            51 => return Error(Authentication),
+            53 => {
+                let mut i = 1u64
+                let _ = field(msg, mut i)?
+                let _ = field(msg, mut i)?
+                end(msg, i)?
+            },
+            _ => return Error(Protocol),
+        }
+    }
+}
+
+/// Authenticates on a connected stream. No signing request precedes host verification.
+pub fn connect(
+    take socket: Socket,
+    random: Random,
+    clock: Clock,
+    take policy: hosts.Policy,
+    user: String,
+    take signer: Signer,
+    until: Until,
+) -> Result[Session, Failure] waits {
+    let n = string.byte_len(user)
+    if n == 0 || n > 255 || list.find_byte(string.as_bytes(user), 0, n, 0) != None {
+        return Error(Protocol)
+    }
+    let mut io = stream(take socket)
+    let server = version(mut io, until)?
+    let mut t = Transport(
+        io: take io,
+        random,
+        clock,
+        policy: take policy,
+        server: take server,
+        id: list.new(),
+        tx: plain(),
+        rx: plain(),
+        started: 0,
+        pending: list.new(),
+    )
+    exchange(mut t, b"", until)?
+    authenticate(mut t, user, take signer, until)?
+    Ok(Session(transport: take t))
+}

@@ -1,0 +1,113 @@
+pub fn main(
+    n: Net,
+    r: Random,
+    c: Clock,
+    argv: Args,
+    key: Secret[Bytes],
+    out: Stdout,
+) -> Result[(), ssh.client.Failure] waits {
+    let until = At(c, host.mono_ns(c) + 60000000000)
+    let user = option.unwrap(args.get(argv, 0))
+    let mode = option.unwrap(args.get(argv, 1))
+    let pins = option.unwrap(args.get(argv, 2))
+    let policy = ssh.hosts.known_hosts(pins, "loop.example", 22222) ?=> |e| Host(e)
+    let signer = if mode == "agent" {
+        let socket = host.connect_unix(n, "test", "agent", until) ?=> |_| AgentFailure
+        let mut a = ssh.client.agent(take socket)
+        let mut ids = ssh.client.identities(mut a, until)?
+        assert(list.len(ids) == 1)
+        let id = option.unwrap(list.pop(mut ids))
+        ssh.client.ViaAgent(take a, take id)
+    } else {
+        ssh.client.ed25519_signer(secret.share(key))?
+    }
+    let stream = host.connect(n, std.net.localhost(22222), until) ?=> |_| Network
+    let connected = ssh.client.connect(take stream, r, c, take policy, user, take signer, until)
+    let session = match take connected {
+        Error(Host(ChangedKey)) => {
+            assert(mode == "wrong")
+            let _ = stdout.write(out, "changed key refused\n")
+            return Ok(())
+        },
+        Error(e) => return Error(e),
+        Ok(take s) => take s,
+    }
+    assert(mode != "wrong")
+    if mode == "git" {
+        let expected = result.unwrap(std.hex.decode_string(option.unwrap(args.get(argv, 3))))
+        assert(list.len(expected) >= 4)
+        let mut git_cmd = ssh.client.execute(
+            take session,
+            "git-upload-pack 'owner/repo.git'",
+            until,
+        )?
+        let mut response: Bytes = list.new()
+        loop {
+            let event = ssh.client.receive(mut git_cmd, until)?
+            match view event {
+                Stdout(chunk) => {
+                    list.append(mut response, chunk)
+                    assert(list.len(response) <= list.len(expected))
+                    if list.len(response) == list.len(expected) {
+                        assert(response == expected)
+                        assert(ssh.client.write(mut git_cmd, b"0000", until)? == 4)
+                        ssh.client.finish_input(mut git_cmd, until)?
+                    }
+                },
+                Stderr(_) => return Error(Protocol),
+                Finished(status) => {
+                    assert(status == Status(0) && response == expected)
+                    let _ = stdout.write(out, "empty repository advertisement verified\n")
+                    return Ok(())
+                },
+                _ => {},
+            }
+        }
+    }
+    let mut cmd = ssh.client.execute(take session, "cat; printf marker >&2; exit 23", until)?
+    ssh.client.rekey(mut cmd, until)?
+    let total = 3244097u64
+    let mut sent = 0u64
+    let mut received = 0u64
+    let mut errors: Bytes = list.new()
+    let mut eof = false
+    let mut block: Bytes = list.new()
+    for i in 0u64 .. 32768 {
+        list.push(mut block, int.truncate(i % 251))
+    }
+    loop {
+        while sent < total && ssh.client.writable(cmd) != 0 {
+            let at = sent % 32768
+            let end = if total - sent < 32768 - at {
+                at + total - sent
+            } else {
+                32768u64
+            }
+            sent += ssh.client.write(mut cmd, list.slice(block, at, end), until)?
+            if sent == total {
+                ssh.client.finish_input(mut cmd, until)?
+            }
+        }
+        let event = ssh.client.receive(mut cmd, until)?
+        match view event {
+            Stdout(bytes_out) => {
+                for b in bytes_out {
+                    assert(b == block[received % 32768])
+                    received += 1
+                }
+            },
+            Stderr(chunk) => {
+                list.append(mut errors, chunk)
+            },
+            Eof => {
+                eof = true
+            },
+            Writable => {},
+            Finished(status) => {
+                assert(status == Status(23) && errors == b"marker" && received == total && eof)
+                let _ = stdout.write(out, "\(mode) verified \(received) bytes and exit 23\n")
+                return Ok(())
+            },
+        }
+    }
+}

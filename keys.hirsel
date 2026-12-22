@@ -1,0 +1,118 @@
+const ED: String = "ssh-ed25519"
+
+const EC256: String = "ecdsa-sha2-nistp256"
+
+const EC384: String = "ecdsa-sha2-nistp384"
+
+const RSA256: String = "rsa-sha2-256"
+
+const RSA512: String = "rsa-sha2-512"
+
+fn positive(b: Bytes, mut at: u64, max: u64) -> Result[View[Bytes], Failure] in b {
+    let v = field(b, mut at)?
+    let n = list.len(v)
+    if n == 0 || v[0] >= 128 {
+        return Error(Protocol)
+    }
+    if v[0] == 0 {
+        if n < 2 || v[1] < 128 || n > max + 1 {
+            return Error(Protocol)
+        }
+        return Ok(list.slice(v, 1, n))
+    }
+    if n > max {
+        return Error(Protocol)
+    }
+    Ok(v)
+}
+
+fn mpint(mut b: Bytes, value: Bytes) {
+    let mut i = 0u64
+    let n = list.len(value)
+    while i < n && value[i] == 0 {
+        i += 1
+    }
+    if i < n && value[i] >= 128 {
+        let len: u32 = int.narrow(n - i + 1)
+        list.put_word_be(mut b, len)
+        list.push(mut b, 0u8)
+        list.append(mut b, list.slice(value, i, n))
+    } else {
+        ssh.put_string(mut b, list.slice(value, i, n))
+    }
+}
+
+fn verify(algorithm: String, key: Bytes, data: Bytes, signature: Bytes) -> Result[(), Failure] {
+    if list.len(key) > ssh.MAX_BLOB || list.len(signature) > ssh.MAX_BLOB {
+        return Error(Limit)
+    }
+    let mut i = 0u64
+    let kind = field(key, mut i)?
+    let mut j = 0u64
+    if field(signature, mut j)? != string.as_bytes(algorithm) {
+        return Error(Signature)
+    }
+    let sig = field(signature, mut j)?
+    end(signature, j)?
+    let rsa_key = algorithm == RSA256 || algorithm == RSA512
+    if kind
+        != string.as_bytes(
+            if rsa_key {
+                "ssh-rsa"
+            } else {
+                algorithm
+            },
+        ) {
+        return Error(Signature)
+    }
+    let good = if rsa_key {
+        let e = positive(key, mut i, 4)?
+        let n = positive(key, mut i, 1024)?
+        end(key, i)?
+        if list.len(n) < 256 || list.len(sig) > list.len(n) {
+            return Error(Signature)
+        }
+        let mut padded: Bytes = std.list.filled(list.len(n) - list.len(sig), 0u8)
+        list.append(mut padded, sig)
+        if algorithm == RSA512 {
+            rsa.verify_pkcs1_sha512(n, e, data, padded)
+        } else {
+            rsa.verify_pkcs1_sha256(n, e, data, padded)
+        }
+    } else if algorithm == ED {
+        let pk = field(key, mut i)?
+        end(key, i)?
+        ed25519.verify(pk, data, sig)
+    } else if algorithm == EC256 || algorithm == EC384 {
+        let small = algorithm == EC256
+        let curve_name = field(key, mut i)?
+        if (small && curve_name != b"nistp256") || (!small && curve_name != b"nistp384") {
+            return Error(Signature)
+        }
+        let point = field(key, mut i)?
+        end(key, i)?
+        let width = if small {
+            32u64
+        } else {
+            48u64
+        }
+        let mut at = 0u64
+        let r = positive(sig, mut at, width)?
+        let s = positive(sig, mut at, width)?
+        end(sig, at)?
+        let mut raw = std.list.filled(2 * width, 0u8)
+        list.copy_from_slice(mut raw, width - list.len(r), r)
+        list.copy_from_slice(mut raw, 2 * width - list.len(s), s)
+        if small {
+            p256.verify(point, data, raw)
+        } else {
+            p384.verify(point, data, raw)
+        }
+    } else {
+        return Error(Algorithm)
+    }
+    if !good {
+        return Error(Signature)
+    }
+    Ok(())
+}

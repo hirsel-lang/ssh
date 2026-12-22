@@ -1,8 +1,8 @@
 # hirsel.ai/ssh specification
 
-OpenSSH public keys and SSH signatures. The root module `ssh` reads keys; the module
-`ssh.sig` reads and verifies signatures. The package depends on `std@1` only. Reading and
-verifying need no authority.
+The root module `ssh` reads OpenSSH keys. Module `ssh.sig` handles detached
+signatures. Reading and verifying need no authority. The [client](#client-transport)
+uses its own wire key verifier and the [destination policy](#destination-policy).
 
 ## Keys
 
@@ -35,8 +35,8 @@ pub fn fingerprint(k: Key, mut out: String) -> Result[u64, KeyError]
 
 RSA (`ssh-rsa`), DSA (`ssh-dss`), ECDSA (`ecdsa-sha2-*`), their security-key and
 certificate forms and every other name parse to `Unsupported(kind)`, with `kind` the
-blob's type name. A caller sees that the key exists and what it is, and nothing in this package
-signs or verifies with it. That rule is a property of the type: `Key` has no variant an
+blob's type name. A caller sees that the key exists and what it is, and the detached signature module
+refuses it. That rule is a property of the type: `Key` has no variant an
 RSA, DSA or ECDSA verifier could take.
 
 ### Invariants
@@ -232,3 +232,52 @@ Version 1 hashes use HMAC-SHA1 for name lookup only. A matching
 entries refuse the table. `hosts.check(policy, blob)` compares the complete
 wire key. A matching revocation overrides every pin. No allowed pin gives
 `UnknownHost` and an unrecognized key in a nonempty pin set gives `ChangedKey`.
+
+## Client transport
+
+`client.connect` consumes a connected socket, a destination policy and a signer.
+The caller supplies a cryptographic Random, monotonic Clock, username (1–255
+bytes) and an absolute Until for each operation. No network connection, file
+lookup, environment read or process launch is implicit. Use finite deadlines.
+Errors during protocol processing end the session. Drop the handle on failure.
+
+The RFC 4253 version exchange admits up to 50 lines of 255 bytes each,
+including terminators. The first binary packet must be KEXINIT and the server
+must advertise the OpenSSH strict key exchange extension. Only the expected
+exchange messages and any negotiated first guess are admitted during the
+initial exchange. Each direction resets its sequence at NEWKEYS. The client
+uses RFC 8731 curve25519-sha256, RFC 4253 key expansion and the OpenSSH
+AES-256-GCM and AES-128-GCM forms of RFC 5647. GCM authenticates the
+clear length and increments the low 64 bits of the IV per packet. Maximum
+packet length is 262144 bytes before the header and tag. Compression is none.
+
+The host key preference is Ed25519, ECDSA nistp256, ECDSA nistp384,
+rsa-sha2-512 and rsa-sha2-256, with pinned key types first. Each exchange
+requires a pinned key and a signature of its transcript under the negotiated
+algorithm. The first exchange hash remains the session ID. Traffic keys and
+ephemeral agreement values are ordinary private implementation buffers.
+The long-lived private signing key stays in the agent or a Secret.
+
+Rekeying starts on peer request, explicit `rekey`, or at a read or write
+after 1 GiB in either direction or an hour. At most 4096 packets and 4 MiB
+of data already in flight before a local request are queued, in order.
+Drain pending events before requesting another rekey.
+
+RFC 4252 public key authentication signs the request and original session
+ID after host verification. `Private` takes a PKCS#8 signing Secret and the
+public wire key blob for Ed25519, P-256 or RSA SHA-256. `ed25519_signer`
+obtains that blob from the secret. `ViaAgent` accepts all five signature
+algorithms. Responses are bounded to 262144 bytes and identity lists to 1024
+keys. RFC 8308 server-sig-algs limits the choice when present. Name lists
+are bounded to 16384 bytes and extension lists to 256 entries. The client
+verifies the selected identity's signature before sending it.
+
+`execute` consumes the authenticated session for one RFC 4254 session channel
+and one nonempty exec string up to 32768 bytes. The local window is 2 MiB,
+replenished at half capacity. Stdout and stderr share it. A write accepts the
+smallest of remaining credit, peer packet limit, 32768 bytes and input length.
+`receive` reports data, writable credit, peer EOF and finally `Finished`
+with `Status`, `Signal` or `Missing`. EOF affects only its own direction.
+Keepalive requests receive the standard failure reply when requested.
+Unsupported incoming channels are refused. Normal completion acknowledges
+channel close and sends disconnect. `close` abandons the command early.

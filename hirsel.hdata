@@ -3,11 +3,21 @@ pkg_v1.Package(
     version: "1.0.3",
     min_hirsel: "0.5.0",
     description: Some(
-        "OpenSSH public keys (RFC 4253, RFC 8709, authorized_keys lines, SHA256 fingerprints) and PROTOCOL.sshsig signatures verified for Ed25519 and security keys.",
+        "SSH client sessions, exec channels, OpenSSH known_hosts, public keys, fingerprints and SSH signatures.",
     ),
     topics: Some(["ssh", "openssh", "sshsig", "ed25519", "crypto"]),
     charge: ChargeV1,
-    sources: [("ssh.hirsel", "ssh"), ("sig.hirsel", "sig"), ("hosts.hirsel", "hosts")],
+    sources: [
+        ("ssh.hirsel", "ssh"),
+        ("sig.hirsel", "sig"),
+        ("hosts.hirsel", "hosts"),
+        ("curve.hirsel", "curve"),
+        ("packet.hirsel", "client"),
+        ("keys.hirsel", "client"),
+        ("kex.hirsel", "client"),
+        ("auth.hirsel", "client"),
+        ("exec.hirsel", "client"),
+    ],
     dependencies: [
         (
             "bitpack",
@@ -22,7 +32,7 @@ pkg_v1.Package(
         ("std", Toolchain(package: "std", major: 1, authority: [])),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "laws")],
+        sources: [("laws.hirsel", "laws"), ("transport_tests.hirsel", "client")],
         root_limit: Some(67108864),
         grants: [],
         runs: [],

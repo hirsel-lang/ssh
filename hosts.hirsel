@@ -199,3 +199,15 @@ pub fn check(policy: Policy, blob: Bytes) -> Result[(), HostError] {
         Error(ChangedKey)
     }
 }
+
+pkg fn pinned(policy: Policy, kind: Bytes) -> bool {
+    for blob in policy.allowed {
+        if list.len(blob) >= 4 + list.len(kind) {
+            let n: u32 = list.word_be(blob, 0)
+            if int.widen(n) == list.len(kind) && std.list.starts_with_at(blob, 4, kind) {
+                return true
+            }
+        }
+    }
+    false
+}

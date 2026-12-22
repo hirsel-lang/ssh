@@ -1,0 +1,126 @@
+fn hex_bytes(s: String) -> Bytes {
+    result.unwrap(std.hex.decode_string(s))
+}
+
+@test
+fn agreement_and_encoding() -> Result[(), ()] {
+    let a = hex_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let b = hex_bytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    assert(
+        curve.x25519_public(a)
+            == Some(hex_bytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")),
+    )
+    assert(
+        curve.x25519(a, b)
+            == Some(hex_bytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")),
+    )
+    assert(curve.x25519(a, std.list.filled(32, 0u8)) == None)
+    let mut b: Bytes = list.new()
+    mpint(mut b, hex_bytes("000009a378f9b2e332a7"))
+    assert(b == hex_bytes("0000000809a378f9b2e332a7"))
+    Ok(())
+}
+
+@test
+fn packet_bounds() -> Result[(), ()] {
+    let mut d = plain()
+    let packet = hex_bytes("0000000c0a1500000000000000000000")
+    for n in 0u64 .. list.len(packet) {
+        assert(unpack(mut d, list.slice(packet, 0, n)) == Error(Truncated))
+    }
+    assert(unpack(mut d, packet) == Ok(message(21)))
+    assert(unpack(mut d, hex_bytes("ffffffff")) == Error(Limit))
+    assert(unpack(mut d, hex_bytes("0000000c0b1500000000000000000000")) == Error(Protocol))
+    assert(unpack(mut d, hex_bytes("0000000c031500000000000000000000")) == Error(Protocol))
+    Ok(())
+}
+
+@test
+fn gcm_frames() -> Result[(), ()] {
+    for width in 0u64 .. 2 {
+        let mut b = if width == 0 {
+            hex_bytes("000000100d9ddacf62b5a797f52fcab07bb9f275df34db6060853652bd7a9545cc995ba5")
+        } else {
+            hex_bytes("00000010c0b2403c4f636f6b0149cddab0f89115e84adfaa7667bc79e301c7ab1f720d49")
+        }
+        let mut d = Direction(
+            key: std.list.filled(16 + width * 16, 0u8),
+            nonce: std.list.filled(12, 0u8),
+            traffic: 0,
+            sequence: 0,
+        )
+        for n in 0u64 .. list.len(b) {
+            assert(unpack(mut d, list.slice(b, 0, n)) == Error(Truncated))
+        }
+        b[4] ^= 1
+        assert(unpack(mut d, b) == Error(Integrity))
+        b[4] ^= 1
+        assert(unpack(mut d, b) == Ok(message(21)))
+        assert(unpack(mut d, b) == Error(Integrity))
+    }
+    Ok(())
+}
+
+@test
+fn initial_negotiation() -> Result[(), ()] {
+    let mut b = message(20)
+    list.append(mut b, std.list.filled(16, 0u8))
+    ssh.put_string(mut b, b"curve25519-sha256,kex-strict-s-v00@openssh.com")
+    ssh.put_string(mut b, b"ssh-rsa,rsa-sha2-256,ssh-ed25519")
+    ssh.put_string(mut b, b"aes128-gcm@openssh.com,aes256-gcm@openssh.com")
+    ssh.put_string(mut b, b"aes128-gcm@openssh.com")
+    ssh.put_string(mut b, b"hmac-sha2-512")
+    ssh.put_string(mut b, b"hmac-sha2-512")
+    ssh.put_string(mut b, b"none")
+    ssh.put_string(mut b, b"none")
+    ssh.put_string(mut b, b"")
+    ssh.put_string(mut b, b"")
+    list.push(mut b, 1u8)
+    list.put_word_be(mut b, 0u32)
+    let suite = result.unwrap(negotiate(b, true, HOST_KEYS))
+    assert(suite.skip && suite.host_key == ED && suite.tx == 32 && suite.rx == 16)
+    for n in 0u64 .. list.len(b) {
+        if let Ok(_) = negotiate(list.slice(b, 0, n), true, HOST_KEYS) {
+            return Error(())
+        }
+    }
+    b[39] = b'z'
+    assert(
+        match negotiate(b, true, HOST_KEYS) {
+            Error(Algorithm) => true,
+            _ => false
+        },
+    )
+    let mut credit = 4294967294u64
+    let mut i = 0u64
+    assert(add_credit(mut credit, hex_bytes("00000002"), mut i) == Error(Window))
+    assert(credit == 4294967294)
+    Ok(())
+}
+
+@test
+fn rsa_selection() -> Result[(), ()] {
+    let mut b = message(7)
+    list.put_word_be(mut b, 1u32)
+    ssh.put_string(mut b, b"server-sig-algs")
+    ssh.put_string(mut b, b"ssh-rsa,rsa-sha2-256")
+    let mut key: Bytes = list.new()
+    ssh.put_string(mut key, b"ssh-rsa")
+    assert(user_algorithm(key, true, result.unwrap(extensions(b))) == Ok(RSA256))
+    assert(user_algorithm(key, true, Some("ssh-rsa")) == Error(Algorithm))
+    let mut i = 0u64
+    assert(
+        match positive(hex_bytes("ffffffff"), mut i, 32) {
+            Error(Truncated) => true,
+            _ => false
+        },
+    )
+    i = 0
+    assert(
+        match positive(hex_bytes("00000002007f"), mut i, 32) {
+            Error(Protocol) => true,
+            _ => false
+        },
+    )
+    Ok(())
+}

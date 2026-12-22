@@ -1,0 +1,11 @@
+pkg_v1.Package(
+    name: "local/interop",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    charge: ChargeV1,
+    sources: [("check.hirsel", "check")],
+    dependencies: [
+        ("ssh", Path(package: "hirsel.ai/ssh", major: 1, path: "../ssh", authority: [Net, Clock, Random, Secret])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+)

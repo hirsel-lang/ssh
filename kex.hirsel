@@ -1,0 +1,388 @@
+const VERSION: String = "SSH-2.0-Hirsel"
+
+const KEX: String = "curve25519-sha256"
+
+const HOST_KEYS: String =
+    "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256"
+
+const CIPHERS: String = "aes256-gcm@openssh.com,aes128-gcm@openssh.com"
+
+type Transport {
+    io: Stream,
+    random: Random,
+    clock: Clock,
+    policy: hosts.Policy,
+    server: Bytes,
+    id: Bytes,
+    tx: Direction,
+    rx: Direction,
+    started: u64,
+    pending: List[Bytes]
+}
+
+fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] waits {
+    let packet = frame(mut t.tx, t.random, b)?
+    write_to(mut t.io, packet, until)
+}
+
+fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+    let mut b: Bytes = list.new()
+    read_to(mut t.io, mut b, 4, until)?
+    let size = frame_size(t.rx, b)?
+    read_to(mut t.io, mut b, size, until)?
+    let msg = unpack(mut t.rx, b)?
+    if msg[0] == 1 {
+        return Error(Disconnected)
+    }
+    Ok(take msg)
+}
+
+fn version(mut io: Stream, until: Until) -> Result[Bytes, Failure] waits {
+    write_to(mut io, string.as_bytes("\(VERSION)\r\n"), until)?
+    for _ in 0u64 .. 50 {
+        let mut line: Bytes = list.new()
+        loop {
+            let at = list.len(line)
+            if at >= 255 {
+                return Error(Limit)
+            }
+            read_to(mut io, mut line, at + 1, until)?
+            if line[at] == 0 {
+                return Error(Protocol)
+            }
+            if line[at] == 10 {
+                list.truncate(mut line, at)
+                if at > 0 && line[at - 1] == 13 {
+                    list.truncate(mut line, at - 1)
+                }
+                break
+            }
+        }
+        if std.list.starts_with(line, b"SSH-") {
+            if !std.list.starts_with(line, b"SSH-2.0-")
+                || list.len(line) <= 8
+                || list.find_byte(line, 0, list.len(line), 13) != None {
+                return Error(Protocol)
+            }
+            return Ok(take line)
+        }
+    }
+    Error(Limit)
+}
+
+fn preference(policy: hosts.Policy) -> String {
+    let mut known = string.new()
+    let mut other = string.new()
+    let mut i = 0u64
+    while let Some((alg, next)) = std.string.next_split(HOST_KEYS, i, ",") {
+        let kind = if alg == RSA256 || alg == RSA512 {
+            "ssh-rsa"
+        } else {
+            clone(alg)
+        }
+        if hosts.pinned(policy, string.as_bytes(kind)) {
+            if string.byte_len(known) != 0 {
+                string.push(mut known, ",")
+            }
+            string.push(mut known, alg)
+        } else {
+            if string.byte_len(other) != 0 {
+                string.push(mut other, ",")
+            }
+            string.push(mut other, alg)
+        }
+        i = next
+    }
+    if string.byte_len(known) != 0 && string.byte_len(other) != 0 {
+        string.push(mut known, ",")
+    }
+    string.push(mut known, other)
+    known
+}
+
+fn proposal(random: Random, initial: bool, preferences: String) -> Bytes {
+    let mut b = message(20)
+    list.append(mut b, entropy(random, 16))
+    if initial {
+        ssh.put_string(mut b, b"curve25519-sha256,ext-info-c,kex-strict-c-v00@openssh.com")
+    } else {
+        ssh.put_string(mut b, string.as_bytes(KEX))
+    }
+    ssh.put_string(mut b, string.as_bytes(preferences))
+    for _ in 0u64 .. 2 {
+        ssh.put_string(mut b, string.as_bytes(CIPHERS))
+    }
+    for _ in 0u64 .. 2 {
+        ssh.put_string(mut b, b"hmac-sha2-256")
+    }
+    for _ in 0u64 .. 2 {
+        ssh.put_string(mut b, b"none")
+    }
+    for _ in 0u64 .. 2 {
+        ssh.put_string(mut b, b"")
+    }
+    list.push(mut b, 0u8)
+    list.put_word_be(mut b, 0u32)
+    b
+}
+
+fn names(b: Bytes) -> Result[String, Failure] {
+    if list.len(b) > 16384 {
+        return Error(Limit)
+    }
+    let mut n = 0u64
+    for c in b {
+        if c == b',' {
+            if n == 0 {
+                return Error(Protocol)
+            }
+            n = 0
+        } else {
+            if c < 33 || c > 126 || n >= 64 {
+                return Error(Protocol)
+            }
+            n += 1
+        }
+    }
+    if n == 0 && list.len(b) != 0 {
+        return Error(Protocol)
+    }
+    let Some(s) = string.view_utf8(b) else {
+        return Error(Protocol)
+    }
+    Ok(clone(s))
+}
+
+fn offered(options: String, name: String) -> bool {
+    let mut i = 0u64
+    while let Some((item, next)) = std.string.next_split(options, i, ",") {
+        if item == name {
+            return true
+        }
+        i = next
+    }
+    false
+}
+
+fn choose(ours: String, theirs: String) -> Result[String, Failure] {
+    let mut i = 0u64
+    while let Some((item, next)) = std.string.next_split(ours, i, ",") {
+        if offered(theirs, item) {
+            return Ok(clone(item))
+        }
+        i = next
+    }
+    Error(Algorithm)
+}
+
+fn first(options: String, selected: String) -> bool {
+    let Some((item, _)) = std.string.next_split(options, 0, ",") else {
+        return false
+    }
+    item == selected
+}
+
+type Suite {
+    host_key: String,
+    tx: u64,
+    rx: u64,
+    skip: bool
+}
+
+fn key_size(options: String) -> Result[u64, Failure] {
+    let c = choose(CIPHERS, options)?
+    if c == "aes256-gcm@openssh.com" {
+        Ok(32)
+    } else {
+        Ok(16)
+    }
+}
+
+fn negotiate(b: Bytes, initial: bool, preferences: String) -> Result[Suite, Failure] {
+    if list.len(b) < 17 || b[0] != 20 {
+        return Error(Protocol)
+    }
+    let mut i = 17u64
+    let kex = names(field(b, mut i)?)?
+    if !offered(kex, KEX) || (initial && !offered(kex, "kex-strict-s-v00@openssh.com")) {
+        return Error(Algorithm)
+    }
+    let keys = names(field(b, mut i)?)?
+    let selected = choose(preferences, keys)?
+    let tx = key_size(names(field(b, mut i)?)?)?
+    let rx = key_size(names(field(b, mut i)?)?)?
+    for _ in 0u64 .. 2 {
+        let _ = names(field(b, mut i)?)?
+    }
+    for _ in 0u64 .. 2 {
+        if !offered(names(field(b, mut i)?)?, "none") {
+            return Error(Algorithm)
+        }
+    }
+    for _ in 0u64 .. 2 {
+        let _ = names(field(b, mut i)?)?
+    }
+    let guessed = byte(b, mut i)? != 0
+    if word(b, mut i)? != 0 {
+        return Error(Protocol)
+    }
+    end(b, i)?
+    let skip = guessed && (!first(kex, KEX) || !first(keys, selected))
+    Ok(Suite(host_key: take selected, tx, rx, skip))
+}
+
+fn digest(b: Bytes) -> Bytes {
+    let h = sha256.hash(b)
+    clone(bytebuf.view_inline(h, 0, 32))
+}
+
+fn derive(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Bytes {
+    let mut input: Bytes = list.new()
+    mpint(mut input, k)
+    list.append(mut input, h)
+    list.push(mut input, label)
+    list.append(mut input, id)
+    let mut out = digest(input)
+    curve.zero_bytes(mut input)
+    list.truncate(mut out, size)
+    out
+}
+
+fn direction(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Direction {
+    Direction(
+        key: derive(k, h, id, label + 2, size),
+        nonce: derive(k, h, id, label, 12),
+        traffic: 0,
+        sequence: 0,
+    )
+}
+
+fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, Failure] waits {
+    let mut size = 0u64
+    loop {
+        let b = read_packet(mut t, until)?
+        if b[0] == 20 {
+            std.list.reverse(mut t.pending)
+            return Ok(take b)
+        }
+        if initial || (b[0] >= 21 && b[0] < 50) {
+            return Error(Protocol)
+        }
+        size += list.len(b)
+        if size > 4194304 || list.len(t.pending) >= 4096 {
+            return Error(Limit)
+        }
+        list.push(mut t.pending, take b)
+    }
+}
+
+fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] waits {
+    let initial = list.len(t.id) == 0
+    let preferences = preference(t.policy)
+    let ours = proposal(t.random, initial, preferences)
+    send_packet(mut t, ours, until)?
+    let theirs = if list.len(peer) == 0 {
+        server_init(mut t, initial, until)?
+    } else {
+        clone(peer)
+    }
+    let suite = negotiate(theirs, initial, preferences)?
+    if suite.skip {
+        let guess = read_packet(mut t, until)?
+        if guess[0] < 30 || guess[0] > 49 {
+            return Error(Protocol)
+        }
+    }
+    let mut scalar = entropy(t.random, 32)
+    let Some(public) = curve.x25519_public(scalar) else {
+        return Error(Protocol)
+    }
+    let mut request = message(30)
+    ssh.put_string(mut request, public)
+    send_packet(mut t, request, until)?
+    let reply = read_packet(mut t, until)?
+    if reply[0] != 31 {
+        return Error(Protocol)
+    }
+    let mut i = 1u64
+    let key = field(reply, mut i)?
+    let remote = field(reply, mut i)?
+    let sig = field(reply, mut i)?
+    end(reply, i)?
+    if list.len(key) > ssh.MAX_BLOB || list.len(remote) != 32 || list.len(sig) > ssh.MAX_BLOB {
+        return Error(Protocol)
+    }
+    hosts.check(t.policy, key) ?=> |e| Host(e)
+    let secret_value = curve.x25519(scalar, remote)
+    curve.zero_bytes(mut scalar)
+    let Some(take shared) = take secret_value else {
+        return Error(Protocol)
+    }
+    let mut k = take shared
+    let mut transcript: Bytes = list.new()
+    ssh.put_string(mut transcript, string.as_bytes(VERSION))
+    ssh.put_string(mut transcript, t.server)
+    ssh.put_string(mut transcript, ours)
+    ssh.put_string(mut transcript, theirs)
+    ssh.put_string(mut transcript, key)
+    ssh.put_string(mut transcript, public)
+    ssh.put_string(mut transcript, remote)
+    mpint(mut transcript, k)
+    let h = digest(transcript)
+    curve.zero_bytes(mut transcript)
+    verify(suite.host_key, key, h, sig)?
+    if initial {
+        t.id = clone(h)
+    }
+    let tx = direction(k, h, t.id, b'A', suite.tx)
+    let rx = direction(k, h, t.id, b'B', suite.rx)
+    curve.zero_bytes(mut k)
+    send_packet(mut t, message(21), until)?
+    t.tx = take tx
+    if read_packet(mut t, until)? != message(21) {
+        return Error(Protocol)
+    }
+    t.rx = take rx
+    t.started = host.mono_ns(t.clock)
+    Ok(())
+}
+
+fn renew(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+    if list.len(t.pending) == 0
+        && (
+            t.tx.traffic >= 1073741824
+                || t.rx.traffic >= 1073741824
+                || host.mono_ns(t.clock) - t.started >= 3600000000000
+        ) {
+        exchange(mut t, b"", until)?
+    }
+    Ok(())
+}
+
+fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+    loop {
+        renew(mut t, until)?
+        let b = match list.pop(mut t.pending) {
+            Some(take saved) => take saved,
+            None => read_packet(mut t, until)?,
+        }
+        match b[0] {
+            20 => {
+                exchange(mut t, b, until)?
+            },
+            2 => {
+                let mut i = 1u64
+                let _ = field(b, mut i)?
+                end(b, i)?
+            },
+            4 => {
+                let mut i = 1u64
+                let _ = byte(b, mut i)?
+                let _ = field(b, mut i)?
+                let _ = field(b, mut i)?
+                end(b, i)?
+            },
+            _ => return Ok(take b),
+        }
+    }
+}

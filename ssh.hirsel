@@ -5,7 +5,7 @@
 //! (`fingerprint`) per RFC 4253 and RFC 8709.
 
 /// An OpenSSH public key. RSA, DSA, ECDSA, certificates and every other kind are
-/// `Unsupported`, named by the blob's type name, and nothing in this package signs or verifies
+/// `Unsupported`, named by the blob's type name, and the detached signature module never signs or verifies
 /// with them.
 pub type Key: key + send =
     Ed25519(Bytes)

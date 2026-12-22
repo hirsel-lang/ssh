@@ -1,0 +1,179 @@
+//! Strict SSH-2 client for a single exec channel.
+
+pub type Failure: key + send =
+    Protocol
+    | Truncated
+    | Limit
+    | Integrity
+    | Algorithm
+    | Signature
+    | Host(hosts.HostError)
+    | Signing
+    | Authentication
+    | AgentFailure
+    | Disconnected
+    | Network
+    | Refused
+    | Closed
+    | Window
+    | WrongState
+
+const MAX_PACKET: u64 = 262144
+
+fn word(b: Bytes, mut at: u64) -> Result[u32, Failure] {
+    if at > list.len(b) || list.len(b) - at < 4 {
+        return Error(Truncated)
+    }
+    let n: u32 = list.word_be(b, at)
+    at += 4
+    Ok(n)
+}
+
+fn byte(b: Bytes, mut at: u64) -> Result[u8, Failure] {
+    if at >= list.len(b) {
+        return Error(Truncated)
+    }
+    let v = b[at]
+    at += 1
+    Ok(v)
+}
+
+fn field(b: Bytes, mut at: u64) -> Result[View[Bytes], Failure] in b {
+    let n: u64 = int.widen(word(b, mut at)?)
+    if n > list.len(b) - at {
+        return Error(Truncated)
+    }
+    at += n
+    Ok(list.slice(b, at - n, at))
+}
+
+fn end(b: Bytes, at: u64) -> Result[(), Failure] {
+    if at != list.len(b) {
+        return Error(Protocol)
+    }
+    Ok(())
+}
+
+fn message(tag: u8) -> Bytes {
+    let mut b: Bytes = list.new()
+    list.push(mut b, tag)
+    b
+}
+
+fn entropy(random: Random, n: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(n)
+    host.random(random, mut b)
+    b
+}
+
+type Direction {
+    key: Bytes,
+    nonce: Bytes,
+    traffic: u64,
+    sequence: u64
+}
+
+fn plain() -> Direction {
+    Direction(key: list.new(), nonce: list.new(), traffic: 0, sequence: 0)
+}
+
+fn advance(mut d: Direction, size: u64) -> Result[(), Failure] {
+    if d.sequence >= 4294967295 {
+        return Error(Limit)
+    }
+    if list.len(d.key) != 0 {
+        let invocation: u64 = list.word_be(d.nonce, 4)
+        list.set_word_be(mut d.nonce, 4, int.wrapping_add(invocation, 1u64))
+    }
+    d.sequence += 1
+    d.traffic += size
+    Ok(())
+}
+
+fn frame(mut d: Direction, random: Random, payload: Bytes) -> Result[Bytes, Failure] {
+    let n = list.len(payload)
+    if n == 0 || n > MAX_PACKET - 20 {
+        return Error(Limit)
+    }
+    let clear = list.len(d.key) == 0
+    let pad = if clear {
+        4 + (8 - (n + 9) % 8) % 8
+    } else {
+        4 + (16 - (n + 5) % 16) % 16
+    }
+    let mut b: Bytes = list.new()
+    let size: u32 = int.narrow(1 + n + pad)
+    list.put_word_be(mut b, size)
+    let mut body = message(int.narrow(pad))
+    list.append(mut body, payload)
+    list.append(mut body, entropy(random, pad))
+    if clear {
+        list.append(mut b, body)
+    } else {
+        let encrypted = std.tls_aead.aes_gcm_seal(d.key, d.nonce, b, body) ?=> |_| Integrity
+        list.append(mut b, encrypted)
+    }
+    advance(mut d, list.len(b))?
+    Ok(take b)
+}
+
+fn frame_size(d: Direction, header: Bytes) -> Result[u64, Failure] {
+    let mut at = 0u64
+    let n: u64 = int.widen(word(header, mut at)?)
+    if n > MAX_PACKET {
+        return Error(Limit)
+    }
+    if list.len(d.key) == 0 {
+        if n < 12 || (n + 4) % 8 != 0 {
+            return Error(Protocol)
+        }
+        return Ok(4 + n)
+    }
+    if n < 16 || n % 16 != 0 {
+        return Error(Protocol)
+    }
+    Ok(4 + n + 16)
+}
+
+fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
+    let n = frame_size(d, b)?
+    if list.len(b) < n {
+        return Error(Truncated)
+    }
+    end(b, n)?
+    let raw = list.slice(b, 4, n)
+    let body = if list.len(d.key) == 0 {
+        clone(raw)
+    } else {
+        std.tls_aead.aes_gcm_open(d.key, d.nonce, list.slice(b, 0, 4), raw) ?=> |_| Integrity
+    }
+    let pad: u64 = int.widen(body[0])
+    if pad < 4 || pad + 1 >= list.len(body) {
+        return Error(Protocol)
+    }
+    advance(mut d, n)?
+    Ok(clone(list.slice(body, 1, list.len(body) - pad)))
+}
+
+type Stream {
+    input: ReadHalf,
+    output: WriteHalf
+}
+
+fn stream(take socket: Socket) -> Stream {
+    let (take input, take output) = net.split(take socket)
+    Stream(input: take input, output: take output)
+}
+
+fn read_to(mut s: Stream, mut b: Bytes, n: u64, until: Until) -> Result[(), Failure] waits {
+    match std.net.read_exact_to(mut s.input, mut b, n, until) {
+        Ok(Complete) => Ok(()),
+        Ok(_) => Error(Truncated),
+        Error(_) => Error(Network),
+    }
+}
+
+fn write_to(mut s: Stream, b: Bytes, until: Until) -> Result[(), Failure] waits {
+    std.net.send_all(mut s.output, b, b"", until) ?=> |_| Network
+    Ok(())
+}

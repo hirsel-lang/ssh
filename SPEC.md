@@ -284,3 +284,14 @@ with `Status`, `Signal` or `Missing`. EOF affects only its own direction.
 Keepalive requests receive the standard failure reply when requested.
 Unsupported incoming channels are refused. Normal completion acknowledges
 channel close and sends disconnect. `close` abandons the command early.
+
+An unknown peer stops key exchange with Unpinned(fingerprint) containing
+the OpenSSH SHA256 fingerprint of the presented public blob. This is
+untrusted input until verified independently. Changed and revoked keys
+remain explicit host policy errors.
+
+ssh.client.openssh_ed25519 consumes up to 65536 bytes of unencrypted
+OpenSSH key armor. It checks the public copies, check words, block padding
+and seed-derived public key, clears the input and decode buffers, and
+returns only a protected Ed25519 signing designation. Use an agent for
+passphrase-protected keys.

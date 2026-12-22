@@ -254,11 +254,15 @@ pub fn encode(k: Key, mut out: Bytes) -> Result[u64, KeyError] {
 pub fn fingerprint(k: Key, mut out: String) -> Result[u64, KeyError] {
     let mut blob: Bytes = list.new()
     let _ = encode(k, mut blob)?
+    Ok(push_fingerprint(blob, mut out))
+}
+
+pkg fn push_fingerprint(blob: Bytes, mut out: String) -> u64 {
     let digest = sha256.hash(blob)
     let start = string.byte_len(out)
     string.push(mut out, "SHA256:")
     std.base64.encode(mut out, bytebuf.view_inline(digest, 0, 32))
     // 32 bytes encode to 43 digits and one `=`.
     string.truncate(mut out, string.byte_len(out) - 1)
-    Ok(string.byte_len(out) - start)
+    string.byte_len(out) - start
 }

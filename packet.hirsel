@@ -8,6 +8,7 @@ pub type Failure: key + send =
     | Algorithm
     | Signature
     | Host(hosts.HostError)
+    | Unpinned(String)
     | Signing
     | Authentication
     | AgentFailure

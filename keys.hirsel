@@ -116,3 +116,91 @@ pkg fn verify(algorithm: String, key: Bytes, data: Bytes, signature: Bytes) -> R
     }
     Ok(())
 }
+
+fn import_openssh(raw: Bytes) -> Result[Secret[Bytes], Failure] {
+    if !std.list.starts_with(raw, b"openssh-key-v1\x00") {
+        return Error(Protocol)
+    }
+    let mut at = 15u64
+    if field(raw, mut at)? != b"none"
+        || field(raw, mut at)? != b"none"
+        || !list.is_empty(field(raw, mut at)?)
+        || word(raw, mut at)? != 1 {
+        return Error(Algorithm)
+    }
+    let public = field(raw, mut at)?
+    let block = field(raw, mut at)?
+    end(raw, at)?
+    at = 0
+    let check = word(block, mut at)?
+    if list.len(block) % 8 != 0
+        || word(block, mut at)? != check
+        || field(block, mut at)? != b"ssh-ed25519" {
+        return Error(Protocol)
+    }
+    let pk = field(block, mut at)?
+    let pair = field(block, mut at)?
+    let _ = field(block, mut at)?
+    if list.len(pk) != 32
+        || list.len(pair) != 64
+        || list.slice(pair, 32, 64) != pk
+        || ssh.parse_blob(public) != Ok(Ed25519(clone(pk)))
+        || list.len(block) - at >= 8 {
+        return Error(Protocol)
+    }
+    for i in at .. list.len(block) {
+        if block[i] != int.narrow::[u64, u8](i - at + 1) {
+            return Error(Protocol)
+        }
+    }
+    let seed = secret.seal(clone(list.slice(pair, 0, 32)), "seed(ed25519)") ?=> |_| Signing
+    let mut derived: Bytes = list.with_capacity(32)
+    let key = secret.sign_key_from_seed(Ed25519, seed, "sign(ed25519)", mut derived) ?=> |_| Signing
+    if derived != pk {
+        return Error(Signing)
+    }
+    Ok(take key)
+}
+
+fn decode_private(
+    file: Bytes,
+    mut body: Bytes,
+    mut decoded: Bytes,
+) -> Result[Secret[Bytes], Failure] {
+    let header = b"-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    let footer = b"-----END OPENSSH PRIVATE KEY-----"
+    let mut n = list.len(file)
+    if n > 0 && file[n - 1] == b'\n' {
+        n -= 1
+    }
+    if n < list.len(header) + list.len(footer)
+        || !std.list.starts_with(file, header)
+        || list.slice(file, n - list.len(footer), n) != footer {
+        return Error(Protocol)
+    }
+    for c in list.slice(file, list.len(header), n - list.len(footer)) {
+        if c != b'\n' {
+            list.push(mut body, c)
+        }
+    }
+    if !std.base64.decode(mut decoded, body) {
+        return Error(Protocol)
+    }
+    import_openssh(decoded)
+}
+
+/// Consumes an unencrypted OpenSSH Ed25519 file. Only a signing designation escapes.
+pub fn openssh_ed25519(take armored: Bytes) -> Result[Secret[Bytes], Failure] {
+    let mut file = take armored
+    if list.len(file) > 65536 {
+        curve.zero_bytes(mut file)
+        return Error(Limit)
+    }
+    let mut body: Bytes = list.with_capacity(list.len(file))
+    let mut decoded: Bytes = list.with_capacity(list.len(file))
+    let result = decode_private(file, mut body, mut decoded)
+    curve.zero_bytes(mut file)
+    curve.zero_bytes(mut body)
+    curve.zero_bytes(mut decoded)
+    take result
+}

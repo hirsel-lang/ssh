@@ -124,3 +124,47 @@ fn rsa_selection() -> Result[(), ()] {
     )
     Ok(())
 }
+
+@test
+fn openssh_identity() -> Result[(), ()] {
+    let pk = hex_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let mut blob: Bytes = []
+    let _ = result.unwrap(ssh.encode(Ed25519(clone(pk)), mut blob))
+    let mut pair = hex_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    list.append(mut pair, pk)
+    for wrong in [false, true] {
+        let mut file = clone(b"openssh-key-v1\x00")
+        ssh.put_string(mut file, b"none")
+        ssh.put_string(mut file, b"none")
+        ssh.put_string(mut file, b"")
+        list.put_word_be(mut file, 1u32)
+        ssh.put_string(mut file, blob)
+        let mut block: Bytes = std.list.filled(8, 0u8)
+        list.append(mut block, blob)
+        if wrong {
+            pair[0] ^= 1
+        }
+        ssh.put_string(mut block, pair)
+        ssh.put_string(mut block, b"")
+        list.append(mut block, b"\x01\x02\x03\x04\x05")
+        ssh.put_string(mut file, block)
+        let mut armor = "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        std.base64.encode(mut armor, file)
+        string.push(mut armor, "\n-----END OPENSSH PRIVATE KEY-----\n")
+        let imported = openssh_ed25519(string.into_bytes(take armor))
+        if wrong {
+            assert(result.is_err(imported))
+        } else {
+            let key = result.unwrap(take imported)
+            let mut sig: Bytes = list.with_capacity(64)
+            let _ = result.unwrap(secret.sign(key, Ed25519, provide.random(0), b"", mut sig))
+            assert(
+                sig
+                    == hex_bytes(
+                        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+                    ),
+            )
+        }
+    }
+    Ok(())
+}

@@ -312,7 +312,14 @@ fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] 
     if list.len(key) > ssh.MAX_BLOB || list.len(remote) != 32 || list.len(sig) > ssh.MAX_BLOB {
         return Error(Protocol)
     }
-    hosts.check(t.policy, key) ?=> |e| Host(e)
+    if let Error(why) = hosts.check(t.policy, key) {
+        if why == UnknownHost {
+            let mut fingerprint = string.new()
+            let _ = ssh.push_fingerprint(key, mut fingerprint)
+            return Error(Unpinned(take fingerprint))
+        }
+        return Error(Host(why))
+    }
     let secret_value = curve.x25519(scalar, remote)
     curve.zero_bytes(mut scalar)
     let Some(take shared) = take secret_value else {

@@ -114,13 +114,13 @@ fn blank(c: u8) -> bool {
     c == b' ' || c == b'\t'
 }
 
-fn skip_blanks(b: Bytes, mut at: u64) {
+pkg fn skip_blanks(b: Bytes, mut at: u64) {
     while at < list.len(b) && blank(b[at]) {
         at += 1
     }
 }
 
-fn token_end(b: Bytes, from: u64) -> u64 {
+pkg fn token_end(b: Bytes, from: u64) -> u64 {
     match std.list.find_byte2(b, from, list.len(b), b' ', b'\t') {
         Some(at) => at,
         None => list.len(b),

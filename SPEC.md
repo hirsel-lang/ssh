@@ -220,3 +220,15 @@ message. The RSA and ECDSA rows hold signatures that `ssh-keygen` made with thos
 
 - **Hybrid post-quantum signatures.** `ssh-mldsa44-ed25519` verification joins this
   module with an ML-DSA-44 backend once its composite signature encoding is confirmed.
+
+## Destination policy
+
+`hosts.known_hosts(text, host_name, port)` selects pins for one unbracketed ASCII
+host (1–255 bytes) at a nonzero port. Port 22 uses the lower-case name, other
+ports use `[name]:port`. The table may contain up to 8 MiB, with the same line
+and blob limits as public keys. Comma lists support `*`, `?` and `!` exclusion.
+Version 1 hashes use HMAC-SHA1 for name lookup only. A matching
+`@cert-authority` refuses with `CertificateAuthority`. Malformed matching
+entries refuse the table. `hosts.check(policy, blob)` compares the complete
+wire key. A matching revocation overrides every pin. No allowed pin gives
+`UnknownHost` and an unrecognized key in a nonempty pin set gives `ChangedKey`.

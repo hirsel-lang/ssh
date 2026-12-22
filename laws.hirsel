@@ -660,3 +660,29 @@ fn openssh_security_key_binding() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn trust(text: String, port: u16, blob: Bytes) -> Result[(), hosts.HostError] {
+    let policy = hosts.known_hosts(text, "Repo.Example", port)?
+    hosts.check(policy, blob)
+}
+
+@test
+fn host_pins() -> Result[(), ()] {
+    let mut key: Bytes = list.new()
+    let _ = result.unwrap(ssh.encode(result.unwrap(ssh.parse_line(ED_LINE)), mut key))
+    let hashed = "|1|ARzPSrq2aCzp6kidIUTHZh9lg0I=|nfm9zK/TYs695nvr6/jqB8fE9jw= \(ED_LINE)"
+    let pins = "[repo.example]:2022 \(EC_LINE)\n[repo.example]:2022 \(ED_LINE) comment"
+    assert(
+        trust(hashed, 22, key) == Ok(())
+            && trust(hashed, 2022, key) == Error(UnknownHost)
+            && trust(pins, 2022, key) == Ok(())
+            && trust(pins, 22, key) == Error(UnknownHost)
+            && trust("*.example \(EC_LINE)", 22, key) == Error(ChangedKey)
+            && trust("*.example,!repo.example \(ED_LINE)", 22, key) == Error(UnknownHost)
+            && trust("\(hashed)\n@revoked x,repo.example \(ED_LINE)", 22, key) == Error(RevokedKey)
+            && trust("@cert-authority *.example \(ED_LINE)", 22, key) == Error(CertificateAuthority)
+            && trust("\(hashed)\n@revoked repo.example ssh-ed25519 AA==", 22, key)
+                == Error(InvalidHosts),
+    )
+    Ok(())
+}

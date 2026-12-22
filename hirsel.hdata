@@ -7,7 +7,7 @@ pkg_v1.Package(
     ),
     topics: Some(["ssh", "openssh", "sshsig", "ed25519", "crypto"]),
     charge: ChargeV1,
-    sources: [("ssh.hirsel", "ssh"), ("sig.hirsel", "sig")],
+    sources: [("ssh.hirsel", "ssh"), ("sig.hirsel", "sig"), ("hosts.hirsel", "hosts")],
     dependencies: [
         (
             "bitpack",

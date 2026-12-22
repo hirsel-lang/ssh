@@ -673,7 +673,7 @@ fn host_pins() -> Result[(), ()] {
     let pins = "[repo.example]:2022 \(EC_LINE)\n[repo.example]:2022 \(ED_LINE) comment"
     assert(
         trust(hashed, 22, key) == Ok(())
-            && trust(hashed, 2022, key) == Error(UnknownHost)
+            && trust(hashed, 2022, key) == Ok(())
             && trust(pins, 2022, key) == Ok(())
             && trust(pins, 22, key) == Error(UnknownHost)
             && trust("*.example \(EC_LINE)", 22, key) == Error(ChangedKey)

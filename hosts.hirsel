@@ -11,7 +11,50 @@ pub type HostError: key + send =
 
 pub opaque type Policy {
     allowed: List[Bytes],
+    portless: List[Bytes],
     revoked: List[Bytes]
+}
+
+// How many strings follow the kind in a key blob OpenSSH can read, 0 for any other kind.
+fn key_fields(kind: Bytes) -> u64 {
+    if kind == b"ssh-ed25519" {
+        1
+    } else if kind == b"ssh-rsa"
+        || kind == b"ecdsa-sha2-nistp256"
+        || kind == b"ecdsa-sha2-nistp384"
+        || kind == b"ecdsa-sha2-nistp521"
+        || kind == b"sk-ssh-ed25519@openssh.com" {
+        2
+    } else if kind == b"sk-ecdsa-sha2-nistp256@openssh.com" {
+        3
+    } else {
+        0
+    }
+}
+
+fn framed(kind: Bytes, blob: Bytes) -> Result[(), HostError] {
+    let mut reader = bitpack.cursor(blob, 0, list.len(blob)) ?=> |_| InvalidHosts
+    let field = ssh.string_field(mut reader) ?=> |_| InvalidHosts
+    if !ssh.algorithm_name(kind) || list.slice(blob, field.start, field.end) != kind {
+        return Error(InvalidHosts)
+    }
+    let fields = key_fields(kind)
+    for _ in 0u64 .. fields {
+        let _ = ssh.string_field(mut reader) ?=> |_| InvalidHosts
+    }
+    if fields != 0 && bitpack.position(reader) != list.len(blob) {
+        return Error(InvalidHosts)
+    }
+    Ok(())
+}
+
+fn read_key(kind: Bytes, encoded: Bytes) -> Result[Bytes, HostError] {
+    let mut blob: Bytes = list.new()
+    if !std.base64.decode(mut blob, encoded) || list.len(blob) > ssh.MAX_BLOB {
+        return Error(InvalidHosts)
+    }
+    framed(kind, blob)?
+    Ok(take blob)
 }
 
 fn lower(c: u8) -> u8 {
@@ -83,9 +126,6 @@ fn matches(field: Bytes, name: Bytes) -> Result[bool, HostError] {
         if negated {
             start += 1
         }
-        if start >= end || field[start] == b'|' || end + 1 == n {
-            return Error(InvalidHosts)
-        }
         if glob(list.slice(field, start, end), name) {
             if negated {
                 return Ok(false)
@@ -105,7 +145,10 @@ fn token(line: Bytes, mut at: u64) -> View[Bytes] in line {
 }
 
 /// Supply the unbracketed host and TCP port separately, including for IPv6.
-/// A matching certificate authority is an explicit refusal.
+/// Invalid lines are skipped, as OpenSSH does, unless they start with `@`: a damaged
+/// revocation that may name the host refuses with `InvalidHosts`. A matching certificate
+/// authority is an explicit refusal. On a port other than 22, entries without a port
+/// count only when no pin names the port.
 pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy, HostError] {
     if string.byte_len(text) > 8388608 {
         return Error(TooLarge)
@@ -113,10 +156,7 @@ pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy,
     if port == 0 || string.byte_len(host_name) == 0 || string.byte_len(host_name) > 255 {
         return Error(InvalidAddress)
     }
-    let mut name: Bytes = list.new()
-    if port != 22 {
-        list.push(mut name, b'[')
-    }
+    let mut bare: Bytes = list.new()
     for c in string.as_bytes(host_name) {
         if c <= 32
             || c >= 127
@@ -129,53 +169,86 @@ pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy,
             || c == b'!' {
             return Error(InvalidAddress)
         }
-        list.push(mut name, lower(c))
+        list.push(mut bare, lower(c))
     }
-    if port != 22 {
+    let mut name: Bytes = list.new()
+    if port == 22 {
+        list.append(mut name, bare)
+    } else {
+        list.push(mut name, b'[')
+        list.append(mut name, bare)
         list.append(mut name, string.as_bytes("]:\(port)"))
     }
-    let mut policy = Policy(allowed: list.new(), revoked: list.new())
+    let mut policy = Policy(allowed: list.new(), portless: list.new(), revoked: list.new())
+    let mut portless_refusal: Option[HostError] = None
     let mut offset = 0u64
     while let Some((line, next)) = std.string.next_line(text, offset) {
         offset = next
-        let raw = string.as_bytes(line)
-        if list.len(raw) > ssh.MAX_LINE {
-            return Error(TooLarge)
+        let whole = string.as_bytes(line)
+        let mut end = list.len(whole)
+        if end != 0 && whole[end - 1] == b'\r' {
+            end -= 1
         }
+        let raw = list.slice(whole, 0, end)
         let mut at = 0u64
         let first = token(raw, mut at)
         if list.len(first) == 0 || first[0] == b'#' {
             continue
         }
         let marked = first[0] == b'@'
-        let applies = if marked {
-            matches(token(raw, mut at), name)?
+        let field = if marked {
+            token(raw, mut at)
         } else {
-            matches(first, name)?
+            first
         }
-        if !applies {
+        let named = match matches(field, name) {
+            Ok(yes) => yes,
+            Error(why) => {
+                if marked {
+                    return Error(why)
+                }
+                continue
+            },
+        }
+        if !named && (port == 22 || !matches(field, bare)?) {
             continue
         }
-        if first == b"@cert-authority" {
-            return Error(CertificateAuthority)
-        }
-        if marked && first != b"@revoked" {
-            return Error(InvalidHosts)
-        }
         let kind = token(raw, mut at)
-        let mut blob: Bytes = list.new()
-        if !std.base64.decode(mut blob, token(raw, mut at)) || list.len(blob) > ssh.MAX_BLOB {
-            return Error(InvalidHosts)
+        let key = read_key(kind, token(raw, mut at))
+        if !marked {
+            if let Ok(blob) = take key {
+                if key_fields(kind) == 0 {
+                    continue
+                }
+                if named {
+                    list.push(mut policy.allowed, take blob)
+                } else {
+                    list.push(mut policy.portless, take blob)
+                }
+            }
+            continue
         }
-        let mut reader = bitpack.cursor(blob, 0, list.len(blob)) ?=> |_| InvalidHosts
-        let field = ssh.string_field(mut reader) ?=> |_| InvalidHosts
-        if !ssh.algorithm_name(kind) || list.slice(blob, field.start, field.end) != kind {
-            return Error(InvalidHosts)
-        }
-        if marked {
-            list.push(mut policy.revoked, clone(blob))
+        let why: HostError = if first == b"@cert-authority" {
+            CertificateAuthority
+        } else if first != b"@revoked" {
+            InvalidHosts
         } else {
-            list.push(mut policy.allowed, clone(blob))
+            match take key {
+                Ok(blob) => {
+                    list.push(mut policy.revoked, take blob)
+                    continue
+                },
+                Error(why) => why,
+            }
+        }
+        if named {
+            return Error(why)
+        }
+        portless_refusal = Some(why)
+    }
+    if list.len(policy.allowed) == 0 {
+        if let Some(why) = portless_refusal {
+            return Error(why)
         }
     }
     Ok(take policy)
@@ -193,11 +266,15 @@ pub fn check(policy: Policy, blob: Bytes) -> Result[(), HostError] {
             return Ok(())
         }
     }
-    if list.len(policy.allowed) == 0 {
-        Error(UnknownHost)
-    } else {
-        Error(ChangedKey)
+    if list.len(policy.allowed) != 0 {
+        return Error(ChangedKey)
     }
+    for key in policy.portless {
+        if key == blob {
+            return Ok(())
+        }
+    }
+    Error(UnknownHost)
 }
 
 pkg fn pinned(policy: Policy, kind: Bytes) -> bool {

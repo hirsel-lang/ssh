@@ -228,13 +228,19 @@ message. The RSA and ECDSA rows hold signatures that `ssh-keygen` made with thos
 
 `hosts.known_hosts(text, host_name, port)` selects pins for one unbracketed ASCII
 host (1–255 bytes) at a nonzero port. Port 22 uses the lower-case name, other
-ports use `[name]:port`. The table may contain up to 8 MiB, with the same line
-and blob limits as public keys. Comma lists support `*`, `?` and `!` exclusion.
+ports use `[name]:port`. The table may contain up to 8 MiB, with the same blob
+limit as public keys and no line limit. Comma lists support `*`, `?` and `!`
+exclusion.
 Version 1 hashes use HMAC-SHA1 for name lookup only. A matching
-`@cert-authority` refuses with `CertificateAuthority`. Malformed matching
-entries refuse the table. `hosts.check(policy, blob)` compares the complete
-wire key. A matching revocation overrides every pin. No allowed pin gives
-`UnknownHost` and an unrecognized key in a nonempty pin set gives `ChangedKey`.
+`@cert-authority` refuses with `CertificateAuthority`. As in OpenSSH, an invalid
+line is skipped and never pins a key, and on a port other than 22 an entry without
+a port is used only when no pin names the port; a different key there is
+`UnknownHost`. Unlike OpenSSH, an invalid matching line that starts with `@`, or
+one whose host hash cannot be read, refuses with `InvalidHosts`, so a damaged
+revocation is not lost. `hosts.check(policy, blob)` compares the complete wire
+key. A revocation of the host, with or without its port, overrides every pin. No
+allowed pin gives `UnknownHost` and an unrecognized key in a nonempty pin set
+gives `ChangedKey`.
 
 ## Client transport
 

@@ -149,8 +149,8 @@ fn trust(text: String, name: String, port: u16, blob: Bytes) -> Result[(), hosts
     hosts.check(policy, blob)
 }
 
-// OpenSSH's hostkeys_foreach table. OpenSSH skips an invalid line and this package refuses
-// the file when that line names the host.
+// OpenSSH's hostkeys_foreach table. An entry without a port also serves port 2022, where no
+// line names the port.
 @test
 fn published_known_hosts() -> Result[(), ()] {
     let names = ["prometheus.example.com", "sisyphus.example.com", "192.0.2.1", "2001:db8::1"]
@@ -169,15 +169,15 @@ fn published_known_hosts() -> Result[(), ()] {
             } else if row.status == "authority" {
                 Error(CertificateAuthority)
             } else {
-                Error(InvalidHosts)
+                Error(UnknownHost)
             }
             let blob = last_blob(row.line)
             if trust(row.line, name, 22, blob) != want {
                 fail("\(name): \(row.line)")
             }
-            assert(trust(row.line, name, 2022, blob) == Error(UnknownHost))
+            assert(trust(row.line, name, 2022, blob) == want)
         }
-        if row.status == "key" || row.status == "revoked" {
+        if row.status != "authority" {
             string.push(mut plain, row.line)
             string.push(mut plain, "\n")
         }
@@ -190,7 +190,9 @@ fn published_known_hosts() -> Result[(), ()] {
             let blob = last_blob(key.line)
             let mut want: Result[(), hosts.HostError] = Error(ChangedKey)
             for row in rows {
-                if string.as_bytes(row.matches)[i] == b'1' && last_blob(row.line) == blob {
+                if (row.status == "key" || row.status == "revoked")
+                    && string.as_bytes(row.matches)[i] == b'1'
+                    && last_blob(row.line) == blob {
                     want = if row.status == "revoked" {
                         Error(RevokedKey)
                     } else {
@@ -207,6 +209,7 @@ fn published_known_hosts() -> Result[(), ()] {
 }
 
 // Catches a wildcard, negation, port or letter-case rule that differs from ssh-keygen -F.
+// ssh also tries port 22's name, the digit before, when nothing names port 2022.
 @test
 fn host_patterns_match_ssh_keygen() -> Result[(), ()] {
     let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK5oQvgoepbrCrBxCzj33T48lsNrdXG8K1kFXdllFTxv"
@@ -215,7 +218,11 @@ fn host_patterns_match_ssh_keygen() -> Result[(), ()] {
     for row in openssh_vectors.patterns() {
         for i in 0u64 .. list.len(hosts_asked) {
             let (name, port) = view hosts_asked[i]
-            let want: Result[(), hosts.HostError] = if string.as_bytes(row.matches)[i] == b'1' {
+            let digits = string.as_bytes(row.matches)
+            let want: Result[
+                (),
+                hosts.HostError,
+            ] = if digits[i] == b'1' || (port != 22 && digits[i - 1] == b'1') {
                 Ok(())
             } else {
                 Error(UnknownHost)
@@ -225,6 +232,106 @@ fn host_patterns_match_ssh_keygen() -> Result[(), ()] {
             }
         }
     }
+    Ok(())
+}
+
+const KEY_A: String =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK5oQvgoepbrCrBxCzj33T48lsNrdXG8K1kFXdllFTxv"
+
+const KEY_B: String =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti"
+
+const KEY_E: String =
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJJIdfA+VM21Mv5FIm3+cHD8pcKuGvUV+sFAyEqja0zGjanPmPC2K7rYYHSxwfK7mV9pJSCQssCwuJaR3GmPgxg="
+
+// A standalone A, B, E or BLOB becomes the key it stands for.
+fn host_file(template: String) -> String {
+    let b = string.as_bytes(template)
+    let n = list.len(b)
+    let mut out = string.new()
+    let mut at = 0u64
+    while at < n {
+        let mut end = at
+        while end < n && b[end] > b' ' {
+            end += 1
+        }
+        let word = string.slice(template, at, end)
+        if word == "A" {
+            string.push(mut out, KEY_A)
+        } else if word == "B" {
+            string.push(mut out, KEY_B)
+        } else if word == "E" {
+            string.push(mut out, KEY_E)
+        } else if word == "BLOB" {
+            string.push(mut out, string.slice(KEY_A, 12, string.byte_len(KEY_A)))
+        } else {
+            string.push(mut out, word)
+        }
+        if end < n {
+            string.push(mut out, string.slice(template, end, end + 1))
+        }
+        at = end + 1
+    }
+    out
+}
+
+// Catches an invalid line that costs the good ones or counts as a pin, and a port rule that
+// differs from a real connection.
+@test
+fn hosts_match_stock_ssh() -> Result[(), ()] {
+    let blob = last_blob(KEY_A)
+    for row in openssh_vectors.stock_ssh() {
+        let want: Result[(), hosts.HostError] = if row.verdict == "ok" {
+            Ok(())
+        } else if row.verdict == "revoked" {
+            Error(RevokedKey)
+        } else if row.verdict == "changed" {
+            Error(ChangedKey)
+        } else {
+            Error(UnknownHost)
+        }
+        if trust(host_file(row.file), "repo.example", row.port, blob) != want {
+            fail("port \(row.port): \(row.file)")
+        }
+    }
+    Ok(())
+}
+
+// Stock ssh accepts key A for each damaged line here. Catches a revocation that is lost
+// because its line is damaged or names no port, and an authority that is silently ignored.
+@test
+fn stricter_than_stock_ssh() -> Result[(), ()] {
+    let blob = last_blob(KEY_A)
+    let damaged = [
+        "@revoked repo.example ssh-ed25519 AA==",
+        "@revoked repo.example",
+        "@revoked repo.example ssh-rsa BLOB",
+        "@revoked |1|xx|yy A",
+        "@unknown repo.example B",
+    ]
+    for line in damaged {
+        for port in [22u16, 2022u16] {
+            let file = host_file("repo.example A\n\(line)\n")
+            if trust(file, "repo.example", port, blob) != Error(InvalidHosts) {
+                fail("port \(port): \(line)")
+            }
+        }
+    }
+    let revoked = host_file("[repo.example]:2022 A\n@revoked repo.example A\n")
+    assert(trust(revoked, "repo.example", 2022, blob) == Error(RevokedKey))
+    let authority = host_file("[repo.example]:2022 A\n@cert-authority repo.example B\n")
+    assert(trust(authority, "repo.example", 2022, blob) == Ok(()))
+    for port in [22u16, 2022u16] {
+        let file = host_file("@cert-authority repo.example B\nrepo.example A\n")
+        assert(trust(file, "repo.example", port, blob) == Error(CertificateAuthority))
+    }
+    let mut long = string.new()
+    string.push(mut long, "repo.example A\n@revoked ")
+    for _ in 0u64 .. 9000 {
+        string.push(mut long, "hhhh,")
+    }
+    string.push(mut long, "repo.example A\n")
+    assert(trust(host_file(long), "repo.example", 22, blob) == Error(RevokedKey))
     Ok(())
 }
 

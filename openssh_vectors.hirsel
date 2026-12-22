@@ -389,3 +389,56 @@ pub const AUTHORIZED_KEYS: String =
 /// Certificates and security keys, one per line.
 pub const PUBLIC_KEYS: String =
     "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIAYkJPGaYen7NK8MwZwWmNAyRaFNsc86AU9NObU2cM2uAAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqtiAAAAAAAAAAAAAAACAAAAB2VkMjU1MTkAAAAUAAAAEGhvc3QuZXhhbXBsZS5jb20AAAAAYkx3NwAAAAB8DuY3AAAAAAAAAAAAAAAAAAAAMwAAAAtzc2gtZWQyNTUxOQAAACCzPq7zfqLffKoBDe/eo04kH2XxtSmk9D7RQyf1xUqrYgAAAFMAAAALc3NoLWVkMjU1MTkAAABApVXBNiYPlPoa1BYH5G4NP9XtjTMZlm7HO5GdbLSvvAw5Vdob7Ka+23hB7isJKHYtzFGGSKXAqxp/Zi8REbCaAw==\nsk-ssh-ed25519-cert-v01@openssh.com AAAAI3NrLXNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIG/VTdX1zj24l7+wPGYDN/QPXBDyBjGwUj7wTk1vgC9iAAAAICFo/k5LU8863u66YC9eUO2170QduohPURkQnbLa/dczAAAABHNzaDoAAAAAAAAAAAAAAAEAAAAKc2stZWQyNTUxOQAAAAAAAAAAYk3NxAAAAAD01mbEAAAAAAAAAIIAAAAVcGVybWl0LVgxMS1mb3J3YXJkaW5nAAAAAAAAABdwZXJtaXQtYWdlbnQtZm9yd2FyZGluZwAAAAAAAAAWcGVybWl0LXBvcnQtZm9yd2FyZGluZwAAAAAAAAAKcGVybWl0LXB0eQAAAAAAAAAOcGVybWl0LXVzZXItcmMAAAAAAAAAAAAAADMAAAALc3NoLWVkMjU1MTkAAAAgsz6u836i33yqAQ3v3qNOJB9l8bUppPQ+0UMn9cVKq2IAAABTAAAAC3NzaC1lZDI1NTE5AAAAQFnv46uyvpzZFXBXGRkGEgp/HsMM4iYexEfU+rHJFi25s4RfVktxwJptE6QaUzm5TcZW9pyP8+DHkJp20QItuwg=\nsk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAICFo/k5LU8863u66YC9eUO2170QduohPURkQnbLa/dczAAAABHNzaDo=\nsk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAINSoElFleH+nN83FoLqqepJjN+y7Gs5lrn7qXjBqQZyuAAAABHNzaDo=\n"
+
+/// A known_hosts file and what a stock OpenSSH_10.2p1 `ssh` with StrictHostKeyChecking=yes
+/// said of a server at repo.example holding key A. In `file`, A and B stand for two Ed25519
+/// keys, E for an ECDSA key and BLOB for the base64 of A.
+pub type StockRow {
+    file: String,
+    port: u16,
+    verdict: String
+}
+
+pub fn stock_ssh() -> List[StockRow] {
+    [
+        StockRow(file: "repo.example A\n", port: 22, verdict: "ok"),
+        StockRow(file: "repo.example B\n", port: 22, verdict: "changed"),
+        StockRow(file: "repo.example E\n", port: 22, verdict: "changed"),
+        StockRow(file: "repo.example junk\nrepo.example A\n", port: 22, verdict: "ok"),
+        StockRow(file: "repo.example junk\n", port: 22, verdict: "unknown"),
+        StockRow(file: "repo.example junk\nrepo.example B\n", port: 22, verdict: "changed"),
+        StockRow(file: "repo.example ssh-ed25519 !!!!\nrepo.example A\n", port: 22, verdict: "ok"),
+        StockRow(file: "repo.example ssh-ed25519 AAAAC3\n", port: 22, verdict: "unknown"),
+        StockRow(file: "repo.example ssh-rsa BLOB\n", port: 22, verdict: "unknown"),
+        StockRow(file: "repo.example ssh-foo BLOB\n", port: 22, verdict: "unknown"),
+        StockRow(file: "repo.example A\n@revoked repo.example A\n", port: 22, verdict: "revoked"),
+        StockRow(file: "@revoked * A\nrepo.example A\n", port: 22, verdict: "revoked"),
+        StockRow(file: "|1|xx|yy A\nrepo.example A\n", port: 22, verdict: "ok"),
+        StockRow(file: "a,,repo.example A\n", port: 22, verdict: "ok"),
+        StockRow(file: "repo.example, A\n", port: 22, verdict: "ok"),
+        StockRow(file: "!,repo.example A\n", port: 22, verdict: "ok"),
+        StockRow(file: "|x,repo.example A\n", port: 22, verdict: "unknown"),
+        StockRow(file: "repo.example,|x A\n", port: 22, verdict: "ok"),
+        StockRow(file: "repo.example A\n", port: 2022, verdict: "ok"),
+        StockRow(file: "repo.example B\n", port: 2022, verdict: "unknown"),
+        StockRow(file: "[repo.example]:2022 A\n", port: 2022, verdict: "ok"),
+        StockRow(file: "[repo.example]:2022 B\nrepo.example A\n", port: 2022, verdict: "changed"),
+        StockRow(file: "repo.example B\n[repo.example]:2022 A\n", port: 2022, verdict: "ok"),
+        StockRow(file: "[repo.example]:2022 A\n", port: 22, verdict: "unknown"),
+        StockRow(file: "@revoked repo.example A\n", port: 2022, verdict: "revoked"),
+        StockRow(file: "repo.example A\n@revoked repo.example A\n", port: 2022, verdict: "revoked"),
+        StockRow(
+            file: "repo.example A\n@revoked [repo.example]:2022 A\n",
+            port: 2022,
+            verdict: "revoked",
+        ),
+        StockRow(file: "[repo.example]:2022 junk\nrepo.example A\n", port: 2022, verdict: "ok"),
+        StockRow(file: "[repo.example]:2023 A\n", port: 2022, verdict: "unknown"),
+        StockRow(file: "* B\nrepo.example A\n", port: 2022, verdict: "changed"),
+        StockRow(file: "[repo.example]:22 A\n", port: 22, verdict: "unknown"),
+        StockRow(file: " \trepo.example\tA trailing words\n", port: 22, verdict: "ok"),
+        StockRow(file: "repo.example # A\n", port: 22, verdict: "unknown"),
+        StockRow(file: "repo.example A\r\n", port: 22, verdict: "ok"),
+        StockRow(file: "junk\n\n#c\nrepo.example A", port: 22, verdict: "ok"),
+    ]
+}

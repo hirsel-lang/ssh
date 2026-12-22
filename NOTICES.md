@@ -16,9 +16,13 @@ The rest of OpenSSH is under the BSD-style terms of its `LICENCE` file. The host
 results and the wrapped signatures are the output of a stock OpenSSH_10.2p1 `ssh-keygen`,
 signing with the throwaway key in `laws.hirsel`.
 
-Differences from OpenSSH, on purpose: a `known_hosts` line that names the host but is
-invalid refuses the file, where OpenSSH skips the line; a matching `@cert-authority` line
-is a refusal; a host on another port never matches an entry without its port. RSA, DSA,
+The `stock_ssh` results are those of a stock OpenSSH_10.2p1 `ssh` connecting to a throwaway
+`sshd -i` with keys made for the run.
+
+Differences from OpenSSH, on purpose, where `ssh` would accept the key: an invalid
+`known_hosts` line that starts with `@` and may name the host refuses the file; a matching
+`@cert-authority` line is a refusal; a `@revoked` line without a port also covers a key
+pinned for another port. RSA, DSA,
 ECDSA, ECDSA security-key and WebAuthn signatures parse and are `Unsupported`.
 
 # RustCrypto ssh-key

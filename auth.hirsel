@@ -152,10 +152,12 @@ fn user_algorithm(blob: Bytes, agent_key: bool, algs: Option[String]) -> Result[
     let kind = field(blob, mut i)?
     let alg = if kind == b"ssh-rsa" {
         if agent_key
-            && match view algs {
-                None => true,
-                Some(listed) => offered(listed, RSA512)
-            } {
+            && (
+                match view algs {
+                    None => true,
+                    Some(listed) => offered(listed, RSA512),
+                }
+            ) {
             RSA512
         } else {
             RSA256

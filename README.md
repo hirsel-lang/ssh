@@ -70,8 +70,9 @@ policy: a caller that requires a touch checks `flags & ssh.sig.USER_PRESENT != 0
 [`laws.hirsel`](laws.hirsel) checks the package against a table that OpenSSH 9.6p1's
 `ssh-keygen` made and verified, never this package: key lines and their fingerprints,
 signatures by Ed25519 and security keys under both hashes, and RSA and ECDSA keys and
-signatures that must stay `Unsupported`. [SPEC.md](SPEC.md) holds the full contract and
-laws SK1 to SK6 and SS1 to SS4.
+signatures that must stay `Unsupported`. [`conformance_laws.hirsel`](conformance_laws.hirsel)
+adds cases and stock results from OpenSSH 10.2p1. [SPEC.md](SPEC.md) holds the full contract
+and laws SK1 to SK7 and SS1 to SS7.
 
 ## License
 

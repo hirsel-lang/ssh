@@ -580,7 +580,7 @@ fn hand_built(take key: ssh.Key, kind: String, take rs: Bytes, sk: Option[sig.Sk
 }
 
 // SS7: catches a forgery through torsion. The identity as key and as R with S = 0
-// satisfies [S]B = R + [k]A for every message (the exploit of audit S11-F1), in a parsed
+// satisfies [S]B = R + [k]A for every message, in a parsed
 // blob and in a hand-built `Sshsig`, for both key kinds. The last case has a key that is
 // no small-order point and still verifies a small-order R: A = [a]B + T, with a the
 // SHA-256 of "hirsel.ai/ssh SS7 mixed-order key" read little-endian mod L and T the

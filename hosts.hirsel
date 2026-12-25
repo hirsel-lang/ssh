@@ -57,14 +57,6 @@ fn read_key(kind: Bytes, encoded: Bytes) -> Result[Bytes, HostError] {
     Ok(take blob)
 }
 
-fn lower(c: u8) -> u8 {
-    if c >= b'A' && c <= b'Z' {
-        c + 32
-    } else {
-        c
-    }
-}
-
 fn glob(pattern: Bytes, name: Bytes) -> bool {
     let mut at = 0u64
     let mut i = 0u64
@@ -75,7 +67,8 @@ fn glob(pattern: Bytes, name: Bytes) -> bool {
             at += 1
             star = at
             retry = i
-        } else if at < list.len(pattern) && (pattern[at] == b'?' || lower(pattern[at]) == name[i]) {
+        } else if at < list.len(pattern)
+            && (pattern[at] == b'?' || std.int.to_ascii_lower(pattern[at]) == name[i]) {
             at += 1
             i += 1
         } else if star != 0 {
@@ -169,7 +162,7 @@ pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy,
             || c == b'!' {
             return Error(InvalidAddress)
         }
-        list.push(mut bare, lower(c))
+        list.push(mut bare, std.int.to_ascii_lower(c))
     }
     let mut name: Bytes = list.new()
     if port == 22 {

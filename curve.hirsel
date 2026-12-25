@@ -65,7 +65,35 @@ fn fe_mul(a: Fe, b: Fe) -> Fe noalloc {
 }
 
 fn fe_sq(a: Fe) -> Fe noalloc {
-    fe_mul(a, a)
+    let (h01, w1) = int.mul_wide(a.w[0], a.w[1])
+    let (h02, w2) = mac(0, a.w[0], a.w[2], h01)
+    let (h03, l03) = mac(0, a.w[0], a.w[3], h02)
+    let (h12, w3) = mac(l03, a.w[1], a.w[2], 0)
+    let (h13, w4) = mac(h03, a.w[1], a.w[3], h12)
+    let (w6, w5) = mac(h13, a.w[2], a.w[3], 0)
+    let cross: Inline[
+        u64,
+        8,
+    ] = [
+        0,
+        w1 << 1,
+        (w2 << 1) | (w1 >> 63),
+        (w3 << 1) | (w2 >> 63),
+        (w4 << 1) | (w3 >> 63),
+        (w5 << 1) | (w4 >> 63),
+        (w6 << 1) | (w5 >> 63),
+        w6 >> 63,
+    ]
+    let mut t = ZERO_WIDE
+    let mut carry = 0u64
+    for i in 0u64 .. 4 {
+        let (hi, lo) = mac(cross[2 * i], a.w[i], a.w[i], carry)
+        let top = int.wrapping_add(hi, cross[2 * i + 1])
+        t[2 * i] = lo
+        t[2 * i + 1] = top
+        carry = bit_word(top < hi)
+    }
+    fe_reduce(t)
 }
 
 fn fe_add(a: Fe, b: Fe) -> Fe noalloc {
@@ -159,19 +187,22 @@ fn fe_cswap(swap: u64, a: Fe, b: Fe) -> (Fe, Fe) noalloc {
 }
 
 fn fe_from_le(data: Inline[u8, 32]) -> Fe noalloc {
-    let mut out = ZERO_FE
-    for i in 0u64 .. 32 {
-        let byte: u64 = int.widen(data[i])
-        out.w[i / 8] |= byte << ((i % 8) * 8)
-    }
-    out
+    Fe(
+        w: [
+            inline.word_le(data, 0),
+            inline.word_le(data, 8),
+            inline.word_le(data, 16),
+            inline.word_le(data, 24),
+        ],
+    )
 }
 
 fn fe_to_bytes(a: Fe) -> Bytes {
     let mut out: Bytes = list.with_capacity(32)
-    for i in 0u64 .. 32 {
-        list.push(mut out, int.truncate(a.w[i / 8] >> ((i % 8) * 8)))
-    }
+    list.put_word_le(mut out, a.w[0])
+    list.put_word_le(mut out, a.w[1])
+    list.put_word_le(mut out, a.w[2])
+    list.put_word_le(mut out, a.w[3])
     take out
 }
 

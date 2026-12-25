@@ -33,6 +33,7 @@ pkg_v1.Package(
     ],
     tests: Some(Tests(
         sources: [
+            ("curve_laws.hirsel", "curve"),
             ("laws.hirsel", "laws"),
             ("conformance_laws.hirsel", "conformance"),
             ("openssh_vectors.hirsel", "openssh_vectors"),

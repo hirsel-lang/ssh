@@ -70,17 +70,18 @@ fn entropy(random: Random, n: u64) -> Bytes {
 type Cipher {
     key: Secret[Bytes],
     alg: AeadAlg,
-    nonce: Bytes
+    nonce: secret.Nonce
 }
 
 type Direction {
     cipher: Option[Cipher],
+    padding: List[Bytes],
     traffic: u64,
     sequence: u64
 }
 
 fn plain() -> Direction {
-    Direction(cipher: None, traffic: 0, sequence: 0)
+    Direction(cipher: None, padding: list.new(), traffic: 0, sequence: 0)
 }
 
 fn protected(take key: Bytes, take nonce: Bytes) -> Result[Direction, Failure] {
@@ -91,7 +92,8 @@ fn protected(take key: Bytes, take nonce: Bytes) -> Result[Direction, Failure] {
     }
     let sealed = secret.seal(take key, uses) ?=> |_| Integrity
     Ok(Direction(
-        cipher: Some(Cipher(key: take sealed, alg, nonce: take nonce)),
+        cipher: Some(Cipher(key: take sealed, alg, nonce: Public(take nonce))),
+        padding: list.new(),
         traffic: 0,
         sequence: 0,
     ))
@@ -102,12 +104,27 @@ fn advance(mut d: Direction, size: u64) -> Result[(), Failure] {
         return Error(Limit)
     }
     if let Some(mut c) = d.cipher {
-        let invocation: u64 = list.word_be(c.nonce, 4)
-        list.set_word_be(mut c.nonce, 4, int.wrapping_add(invocation, 1u64))
+        if let Public(mut nonce) = c.nonce {
+            let invocation: u64 = list.word_be(nonce, 4)
+            list.set_word_be(mut nonce, 4, int.wrapping_add(invocation, 1u64))
+        } else {
+            return Error(Integrity)
+        }
     }
     d.sequence += 1
     d.traffic += size
     Ok(())
+}
+
+fn write_body(mut body: Bytes, head: Bytes, data: Bytes, size: u64, padding: Bytes) {
+    list.clear(mut body)
+    list.reserve(mut body, 4 + size)
+    let length: u32 = int.narrow(size)
+    list.put_word_be(mut body, length)
+    list.push(mut body, int.narrow(list.len(padding)))
+    list.append(mut body, head)
+    list.append(mut body, data)
+    list.append(mut body, padding)
 }
 
 fn frame(
@@ -127,30 +144,32 @@ fn frame(
     } else {
         4 + (16 - (n + 5) % 16) % 16
     }
-    list.clear(mut body)
-    list.reserve(mut body, 5 + n + pad)
-    let size: u32 = int.narrow(1 + n + pad)
-    list.put_word_be(mut body, size)
-    list.push(mut body, int.narrow(pad))
-    list.append(mut body, head)
-    list.append(mut body, data)
-    list.append(mut body, entropy(random, pad))
-    list.clear(mut packet)
+    let size = 1 + n + pad
+    let slot = pad - 4
+    while list.len(d.padding) <= slot {
+        list.push(mut d.padding, list.new())
+    }
+    if list.capacity(d.padding[slot]) == 0 {
+        d.padding[slot] = list.with_capacity(pad)
+    }
+    host.random(random, mut d.padding[slot])
     if let Some(c) = view d.cipher {
+        write_body(mut body, head, data, size, d.padding[slot])
+        list.clear(mut packet)
         let length = list.slice(body, 0, 4)
-        list.reserve(mut packet, list.len(body) + 16)
+        list.reserve(mut packet, size + 20)
         list.append(mut packet, length)
         let _ = secret.aead_seal(
             c.key,
             c.alg,
-            Public(clone(c.nonce)),
+            c.nonce,
             length,
-            list.slice(body, 4, list.len(body)),
+            list.slice(body, 4, size + 4),
             mut packet,
         )
             ?=> |_| Integrity
     } else {
-        list.append(mut packet, body)
+        write_body(mut packet, head, data, size, d.padding[slot])
     }
     advance(mut d, list.len(packet))
 }
@@ -173,6 +192,14 @@ fn frame_size(d: Direction, header: Bytes) -> Result[u64, Failure] {
     Ok(4 + n + 16)
 }
 
+fn payload_size(body: Bytes) -> Result[u64, Failure] {
+    let pad: u64 = int.widen(body[0])
+    if pad < 4 || pad + 1 >= list.len(body) {
+        return Error(Protocol)
+    }
+    Ok(list.len(body) - pad - 1)
+}
+
 fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
     let n = frame_size(d, b)?
     if list.len(b) < n {
@@ -180,26 +207,16 @@ fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
     }
     end(b, n)?
     let raw = list.slice(b, 4, n)
-    let mut body: Bytes = list.with_capacity(list.len(raw))
-    if let Some(c) = view d.cipher {
-        let _ = secret.aead_open(
-            c.key,
-            c.alg,
-            Public(clone(c.nonce)),
-            list.slice(b, 0, 4),
-            raw,
-            mut body,
-        )
-            ?=> |_| Integrity
-    } else {
-        list.append(mut body, raw)
+    let Some(c) = view d.cipher else {
+        let size = payload_size(raw)?
+        advance(mut d, n)?
+        return Ok(clone(list.slice(raw, 1, 1 + size)))
     }
-    let pad: u64 = int.widen(body[0])
-    if pad < 4 || pad + 1 >= list.len(body) {
-        return Error(Protocol)
-    }
+    let mut body: Bytes = list.with_capacity(list.len(raw) - 16)
+    let _ = secret.aead_open(c.key, c.alg, c.nonce, list.slice(b, 0, 4), raw, mut body)
+        ?=> |_| Integrity
+    let size = payload_size(body)?
     advance(mut d, n)?
-    let size = list.len(body) - pad - 1
     list.copy_within(mut body, 1, 0, size)
     list.truncate(mut body, size)
     Ok(take body)

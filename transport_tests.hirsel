@@ -61,19 +61,10 @@ fn published_gcm_vectors() -> Result[(), ()] {
             return Error(())
         }
         let mut out: Bytes = list.with_capacity(76)
-        let _ = result
-            .unwrap(secret.aead_seal(c.key, c.alg, Public(clone(c.nonce)), aad, clear, mut out))
+        let _ = result.unwrap(secret.aead_seal(c.key, c.alg, c.nonce, aad, clear, mut out))
         assert(out == expected)
         let mut opened: Bytes = list.with_capacity(76)
-        let _ = result
-            .unwrap(secret.aead_open(
-            c.key,
-            c.alg,
-            Public(clone(c.nonce)),
-            aad,
-            expected,
-            mut opened,
-        ))
+        let _ = result.unwrap(secret.aead_open(c.key, c.alg, c.nonce, aad, expected, mut opened))
         assert(opened == clear)
     }
     Ok(())
@@ -143,6 +134,56 @@ fn gcm_frames() -> Result[(), ()] {
             assert(unpack(mut d, packets[i]) == Ok(clone(clear[i])))
             assert(unpack(mut d, packets[i]) == Error(Integrity))
         }
+    }
+    Ok(())
+}
+
+@test
+fn packet_padding_and_limits() -> Result[(), ()] {
+    let data = counting(MAX_PACKET)
+    for encrypted in [false, true] {
+        let mut tx = plain()
+        let mut rx = plain()
+        if encrypted {
+            tx = result.unwrap(protected(counting(32), counting(12)))
+            rx = result.unwrap(protected(counting(32), counting(12)))
+        }
+        let random = provide.random(23)
+        let control = provide.random(23)
+        let mut body: Bytes = list.new()
+        let mut packet: Bytes = list.new()
+        assert(frame(mut tx, random, b"", b"", mut body, mut packet) == Error(Limit))
+        assert(
+            frame(mut tx, random, b"x", list.slice(data, 0, MAX_PACKET - 20), mut body, mut packet)
+                == Error(Limit),
+        )
+        for i in 1u64 .. 34 {
+            let n = if i == 33 {
+                MAX_PACKET - 20
+            } else {
+                i
+            }
+            let payload = list.slice(data, 0, n)
+            result.unwrap(frame(mut tx, random, b"", payload, mut body, mut packet))
+            let decoded = result.unwrap(unpack(mut rx, packet))
+            assert(decoded == payload)
+            let size: u32 = list.word_be(packet, 0)
+            let pad: u64 = int.widen(size) - 1 - n
+            let expected = entropy(control, pad)
+            if encrypted {
+                assert(pad >= 4 && pad <= 19 && size % 16 == 0)
+                assert(list.slice(body, 5 + n, list.len(body)) == expected)
+            } else {
+                assert(pad >= 4 && pad <= 11 && (size + 4) % 8 == 0)
+                assert(list.slice(packet, 5 + n, list.len(packet)) == expected)
+            }
+            assert(tx.sequence == i && rx.sequence == i && tx.traffic == rx.traffic)
+        }
+        tx.sequence = 4294967294
+        result.unwrap(frame(mut tx, random, b"x", b"", mut body, mut packet))
+        rx.sequence = 4294967295
+        assert(unpack(mut rx, packet) == Error(Limit))
+        assert(frame(mut tx, random, b"x", b"", mut body, mut packet) == Error(Limit))
     }
     Ok(())
 }

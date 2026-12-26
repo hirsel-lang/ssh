@@ -1,7 +1,7 @@
 # hirsel.ai/ssh
 
 SSH clients, OpenSSH public keys and SSH signatures for Hirsel.
-`hirsel.ai/ssh@1` depends on `std@1` and `hirsel.ai/bitpack@1`.
+`hirsel.ai/ssh@1` depends only on `std@1`.
 The caller supplies all streams, credentials, trust data, randomness and time.
 
 ## Run one remote command

@@ -29,17 +29,9 @@ const ED25519: String = "ssh-ed25519"
 
 const SK_ED25519: String = "sk-ssh-ed25519@openssh.com"
 
-pkg type Field {
-    start: u64,
-    end: u64
-}
-
 // An RFC 4251 section 5 `string`: a big-endian uint32 length and that many bytes.
-pkg fn string_field(mut reader: bitpack.Cursor) -> Result[Field, ()] {
-    let len: u32 = bitpack.take_be(mut reader) ?=> |_| ()
-    let start = bitpack.position(reader)
-    let _ = bitpack.take_bytes(mut reader, int.widen(len)) ?=> |_| ()
-    Ok(Field(start: start, end: bitpack.position(reader)))
+pkg fn string_field(mut reader: std.cursor.Cursor) -> Result[View[Bytes], ()] in source(reader) {
+    Ok(std.cursor.take_frame(mut reader, U32Be, int.U64_MAX) ?=> |_| ())
 }
 
 // RFC 4251 section 6: a non-empty name of printable US-ASCII, at most 64 bytes.
@@ -67,13 +59,11 @@ pkg fn put_string(mut out: Bytes, b: Bytes) {
 /// has y >= p is `Malformed`; any other well-named kind is `Unsupported(kind)` and the
 /// rest of its blob is not read. Alloc: the key.
 pub fn parse_blob(blob: Bytes) -> Result[Key, KeyError] {
-    let end = list.len(blob)
-    if end > MAX_BLOB {
+    if list.len(blob) > MAX_BLOB {
         return Error(TooLarge)
     }
-    let mut reader = bitpack.cursor(blob, 0, end) ?=> |_| Malformed
-    let name = string_field(mut reader) ?=> |_| Malformed
-    let kind = list.slice(blob, name.start, name.end)
+    let mut reader = std.cursor.new(blob)
+    let kind = string_field(mut reader) ?=> |_| Malformed
     let ed = kind == string.as_bytes(ED25519)
     let sk = kind == string.as_bytes(SK_ED25519)
     if !ed && !sk {
@@ -85,22 +75,16 @@ pub fn parse_blob(blob: Bytes) -> Result[Key, KeyError] {
         }
         return Ok(Unsupported(kind: clone(text)))
     }
-    let pk = string_field(mut reader) ?=> |_| Malformed
-    let key = list.slice(blob, pk.start, pk.end)
+    let key = string_field(mut reader) ?=> |_| Malformed
     if ed25519.weak_point(key) {
         return Error(Malformed)
     }
     if ed {
-        if bitpack.position(reader) != end {
-            return Error(Malformed)
-        }
+        std.cursor.end(reader) ?=> |_| Malformed
         return Ok(Ed25519(clone(key)))
     }
-    let app = string_field(mut reader) ?=> |_| Malformed
-    if bitpack.position(reader) != end {
-        return Error(Malformed)
-    }
-    let raw = list.slice(blob, app.start, app.end)
+    let raw = string_field(mut reader) ?=> |_| Malformed
+    std.cursor.end(reader) ?=> |_| Malformed
     if list.find_byte(raw, 0, list.len(raw), 0) != None {
         return Error(Malformed)
     }
@@ -160,9 +144,9 @@ fn key_at(b: Bytes, from: u64) -> Result[Key, KeyError] {
         return Error(Malformed)
     }
     let key = parse_blob(blob)?
-    let mut reader = bitpack.cursor(blob, 0, list.len(blob)) ?=> |_| Malformed
+    let mut reader = std.cursor.new(blob)
     let name = string_field(mut reader) ?=> |_| Malformed
-    if list.slice(blob, name.start, name.end) != list.slice(b, from, type_end) {
+    if name != list.slice(b, from, type_end) {
         return Error(TypeMismatch)
     }
     Ok(key)

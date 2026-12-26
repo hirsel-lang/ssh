@@ -135,7 +135,7 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
     Ok(blob)
 }
 
-fn field(mut reader: bitpack.Cursor) -> Result[ssh.Field, SshsigError] {
+fn field(mut reader: std.cursor.Cursor) -> Result[View[Bytes], SshsigError] in source(reader) {
     Ok(ssh.string_field(mut reader) ?=> |_| Malformed)
 }
 
@@ -143,13 +143,11 @@ fn field(mut reader: bitpack.Cursor) -> Result[ssh.Field, SshsigError] {
 // security key, the flags byte and big-endian counter. An unsupported key's signature is
 // kept unread after its type name.
 fn signature(
-    b: Bytes,
-    f: ssh.Field,
+    sig_blob: Bytes,
     key: ssh.Key,
 ) -> Result[(String, Bytes, Option[SkFields]), SshsigError] {
-    let mut reader = bitpack.cursor(b, f.start, f.end) ?=> |_| Malformed
-    let name = field(mut reader)?
-    let kind = list.slice(b, name.start, name.end)
+    let mut reader = std.cursor.new(sig_blob)
+    let kind = field(mut reader)?
     let Some(text) = string.view_utf8(kind) else {
         return Error(Malformed)
     }
@@ -162,27 +160,26 @@ fn signature(
         if !ssh.algorithm_name(kind) {
             return Error(Malformed)
         }
-        return Ok((take sig_kind, clone(list.slice(b, bitpack.position(reader), f.end)), None))
+        let rest = std.cursor.take_bytes(mut reader, std.cursor.remaining(reader)) ?=> |_| Malformed
+        return Ok((take sig_kind, clone(rest), None))
     }
     if !kind_matches(key, sig_kind) {
         return Error(Malformed)
     }
     let raw = field(mut reader)?
-    if raw.end - raw.start != 64 {
+    if list.len(raw) != 64 {
         return Error(Malformed)
     }
-    let sig: Bytes = clone(list.slice(b, raw.start, raw.end))
+    let sig: Bytes = clone(raw)
     let sk = match view key {
         SkEd25519(key: _, application: _) => {
-            let flags: u8 = bitpack.take_be(mut reader) ?=> |_| Malformed
-            let counter: u32 = bitpack.take_be(mut reader) ?=> |_| Malformed
+            let flags: u8 = std.cursor.take_be(mut reader) ?=> |_| Malformed
+            let counter: u32 = std.cursor.take_be(mut reader) ?=> |_| Malformed
             Some(SkFields(flags: flags, counter: counter))
         }
         _ => None,
     }
-    if bitpack.position(reader) != f.end {
-        return Error(Malformed)
-    }
+    std.cursor.end(reader) ?=> |_| Malformed
     Ok((take sig_kind, take sig, sk))
 }
 
@@ -195,34 +192,27 @@ fn kind_matches(key: ssh.Key, sig_kind: String) -> bool {
 }
 
 fn parse_blob(b: Bytes) -> Result[Sshsig, SshsigError] {
-    let end = list.len(b)
-    if end > MAX_SIG {
+    if list.len(b) > MAX_SIG {
         return Error(TooLarge)
     }
-    let mut reader = bitpack.cursor(b, 0, end) ?=> |_| Malformed
-    {
-        let magic = bitpack.take_bytes(mut reader, 6) ?=> |_| Malformed
-        if magic != string.as_bytes(MAGIC) {
-            return Error(Malformed)
-        }
-    }
-    let version: u32 = bitpack.take_be(mut reader) ?=> |_| Malformed
+    let mut reader = std.cursor.new(b)
+    std.cursor.expect_magic(mut reader, string.as_bytes(MAGIC)) ?=> |_| Malformed
+    let version: u32 = std.cursor.take_be(mut reader) ?=> |_| Malformed
     if version != 1 {
         return Error(Version)
     }
     let pk = field(mut reader)?
-    let key = ssh.parse_blob(list.slice(b, pk.start, pk.end)) ?=> Key
+    let key = ssh.parse_blob(pk) ?=> Key
     let ns = field(mut reader)?
     let reserved = field(mut reader)?
-    let hash_field = field(mut reader)?
+    let hash_text = field(mut reader)?
     let sig_field = field(mut reader)?
-    if bitpack.position(reader) != end || ns.start == ns.end || reserved.start != reserved.end {
+    if std.cursor.remaining(reader) != 0 || list.len(ns) == 0 || list.len(reserved) != 0 {
         return Error(Malformed)
     }
-    let Some(namespace) = string.view_utf8(list.slice(b, ns.start, ns.end)) else {
+    let Some(namespace) = string.view_utf8(ns) else {
         return Error(Malformed)
     }
-    let hash_text = list.slice(b, hash_field.start, hash_field.end)
     let hash = if hash_text == b"sha256" {
         Sha256
     } else if hash_text == b"sha512" {
@@ -230,7 +220,7 @@ fn parse_blob(b: Bytes) -> Result[Sshsig, SshsigError] {
     } else {
         return Error(Hash)
     }
-    let (sig_kind, sig, sk) = signature(b, sig_field, key)?
+    let (sig_kind, sig, sk) = signature(sig_field, key)?
     Ok(Sshsig(
         key: take key,
         namespace: clone(namespace),

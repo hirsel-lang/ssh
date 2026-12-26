@@ -33,16 +33,16 @@ fn key_fields(kind: Bytes) -> u64 {
 }
 
 fn framed(kind: Bytes, blob: Bytes) -> Result[(), HostError] {
-    let mut reader = bitpack.cursor(blob, 0, list.len(blob)) ?=> |_| InvalidHosts
+    let mut reader = std.cursor.new(blob)
     let field = ssh.string_field(mut reader) ?=> |_| InvalidHosts
-    if !ssh.algorithm_name(kind) || list.slice(blob, field.start, field.end) != kind {
+    if !ssh.algorithm_name(kind) || field != kind {
         return Error(InvalidHosts)
     }
     let fields = key_fields(kind)
     for _ in 0u64 .. fields {
         let _ = ssh.string_field(mut reader) ?=> |_| InvalidHosts
     }
-    if fields != 0 && bitpack.position(reader) != list.len(blob) {
+    if fields != 0 && std.cursor.remaining(reader) != 0 {
         return Error(InvalidHosts)
     }
     Ok(())

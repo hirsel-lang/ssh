@@ -187,6 +187,78 @@ fn sent_packets_match_reference() -> Result[(), ()] {
 }
 
 @test
+fn banner_preserves_following_packet() -> Result[(), ()] {
+    let banner = b"SSH-2.0-OpenSSH_9.6p1"
+    let packet = hex_bytes("0000000c0a1500000000000000000000")
+    for ending in [b"\n", b"\r\n"] {
+        let mut wire = clone(b"notice\r\n\nsecond line\n")
+        list.append(mut wire, banner)
+        list.append(mut wire, ending)
+        let boundary = list.len(wire)
+        list.append(mut wire, packet)
+        for cut in 0u64 .. list.len(wire) + 1 {
+            let mut line: Bytes = list.with_capacity(255)
+            let mut at = 0u64
+            let mut skipped = 0u64
+            let first = scan_version(list.slice(wire, 0, cut), mut at, mut line, mut skipped)
+            assert(first == Ok(cut >= boundary))
+            if cut < boundary {
+                assert(at == cut)
+                at = 0
+                let rest = list.slice(wire, cut, list.len(wire))
+                assert(scan_version(rest, mut at, mut line, mut skipped) == Ok(true))
+                at += cut
+            }
+            assert(line == banner && at == boundary && skipped == 3)
+            let mut d = plain()
+            assert(unpack(mut d, list.slice(wire, at, list.len(wire))) == Ok(message(21)))
+        }
+    }
+    Ok(())
+}
+
+fn scan_banner(wire: Bytes) -> Result[bool, Failure] {
+    let mut at = 0u64
+    let mut skipped = 0u64
+    let mut line: Bytes = list.new()
+    scan_version(wire, mut at, mut line, mut skipped)
+}
+
+@test
+fn banner_limits_and_errors() -> Result[(), ()] {
+    for bad in [b"SSH-1.0-x\n", b"SSH-2.0-\r\n", b"SSH-2.0-a\rb\n", b"hi\x00\nSSH-2.0-x\n"] {
+        assert(scan_banner(bad) == Error(Protocol))
+    }
+    for n in [49u64, 50u64] {
+        let mut wire = std.list.filled(n, 10u8)
+        list.append(mut wire, b"SSH-2.0-x\n")
+        assert(
+            scan_banner(wire)
+                == if n == 49 {
+                    Ok(true)
+                } else {
+                    Error(Limit)
+                },
+        )
+    }
+    for n in [254u64, 255u64] {
+        let mut wire = std.list.filled(n, b'x')
+        list.append(mut wire, b"\nSSH-2.0-x\n")
+        assert(
+            scan_banner(wire)
+                == if n == 254 {
+                    Ok(true)
+                } else {
+                    Error(Limit)
+                },
+        )
+        wire[254] = 0
+        assert(scan_banner(wire) == Error(Protocol))
+    }
+    Ok(())
+}
+
+@test
 fn initial_negotiation() -> Result[(), ()] {
     let mut b = message(20)
     list.append(mut b, std.list.filled(16, 0u8))

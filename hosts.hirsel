@@ -85,7 +85,7 @@ fn glob(pattern: Bytes, name: Bytes) -> bool {
     at == list.len(pattern)
 }
 
-fn matches(field: Bytes, name: Bytes) -> Result[bool, HostError] {
+fn matches(field: Bytes, name: Bytes, mut salt: Bytes, mut mac: Bytes) -> Result[bool, HostError] {
     let n = list.len(field)
     if n == 0 {
         return Error(InvalidHosts)
@@ -97,8 +97,11 @@ fn matches(field: Bytes, name: Bytes) -> Result[bool, HostError] {
         let Some(sep) = list.find_byte(field, 3, n, b'|') else {
             return Error(InvalidHosts)
         }
-        let mut salt: Bytes = list.new()
-        let mut mac: Bytes = list.new()
+        if sep - 3 != 28 || n - (sep + 1) != 28 {
+            return Error(InvalidHosts)
+        }
+        list.clear(mut salt)
+        list.clear(mut mac)
         if !std.base64.decode(mut salt, list.slice(field, 3, sep))
             || !std.base64.decode(mut mac, list.slice(field, sep + 1, n))
             || list.len(salt) != 20
@@ -173,6 +176,8 @@ pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy,
         list.append(mut name, string.as_bytes("]:\(port)"))
     }
     let mut policy = Policy(allowed: list.new(), portless: list.new(), revoked: list.new())
+    let mut salt: Bytes = list.with_capacity(20)
+    let mut mac: Bytes = list.with_capacity(20)
     let mut portless_refusal: Option[HostError] = None
     let mut offset = 0u64
     while let Some((line, next)) = std.string.next_line(text, offset) {
@@ -194,7 +199,7 @@ pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy,
         } else {
             first
         }
-        let named = match matches(field, name) {
+        let named = match matches(field, name, mut salt, mut mac) {
             Ok(yes) => yes,
             Error(why) => {
                 if marked {
@@ -203,7 +208,7 @@ pub fn known_hosts(text: String, host_name: String, port: u16) -> Result[Policy,
                 continue
             },
         }
-        if !named && (port == 22 || !matches(field, bare)?) {
+        if !named && (port == 22 || !matches(field, bare, mut salt, mut mac)?) {
             continue
         }
         let kind = token(raw, mut at)

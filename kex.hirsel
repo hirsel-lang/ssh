@@ -50,24 +50,41 @@ fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
 
 fn version(mut io: Stream, until: Until) -> Result[Bytes, Failure] waits {
     write_to(mut io, string.as_bytes("\(VERSION)\r\n"), until)?
-    for _ in 0u64 .. 50 {
-        let mut line: Bytes = list.new()
-        loop {
-            let at = list.len(line)
-            if at >= 255 {
-                return Error(Limit)
-            }
-            read_to(mut io, mut line, at + 1, until)?
-            if line[at] == 0 {
-                return Error(Protocol)
-            }
-            if line[at] == 10 {
-                list.truncate(mut line, at)
-                if at > 0 && line[at - 1] == 13 {
-                    list.truncate(mut line, at - 1)
-                }
-                break
-            }
+    let mut line: Bytes = list.with_capacity(255)
+    let mut skipped = 0u64
+    loop {
+        fill(mut io, 1, until)?
+        if scan_version(io.buffer, mut io.at, mut line, mut skipped)? {
+            return Ok(take line)
+        }
+    }
+}
+
+fn scan_version(
+    input: Bytes,
+    mut at: u64,
+    mut line: Bytes,
+    mut skipped: u64,
+) -> Result[bool, Failure] {
+    while at < list.len(input) {
+        let end = std.order.min(list.len(input), at + (255 - list.len(line)))
+        let stop = option.unwrap_or(list.find_byte(input, at, end, 10), end)
+        if let Some(nul) = list.find_byte(input, at, stop, 0) {
+            at = nul + 1
+            return Error(Protocol)
+        }
+        list.append(mut line, list.slice(input, at, stop))
+        at = stop
+        let n = list.len(line)
+        if n == 255 {
+            return Error(Limit)
+        }
+        if stop == end {
+            return Ok(false)
+        }
+        at += 1
+        if n > 0 && line[n - 1] == 13 {
+            list.truncate(mut line, n - 1)
         }
         if std.list.starts_with(line, b"SSH-") {
             if !std.list.starts_with(line, b"SSH-2.0-")
@@ -75,10 +92,15 @@ fn version(mut io: Stream, until: Until) -> Result[Bytes, Failure] waits {
                 || list.find_byte(line, 0, list.len(line), 13) != None {
                 return Error(Protocol)
             }
-            return Ok(take line)
+            return Ok(true)
         }
+        skipped += 1
+        if skipped == 50 {
+            return Error(Limit)
+        }
+        list.clear(mut line)
     }
-    Error(Limit)
+    Ok(false)
 }
 
 fn preference(policy: hosts.Policy) -> String {

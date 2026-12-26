@@ -687,6 +687,29 @@ fn host_pins() -> Result[(), ()] {
 }
 
 @test
+fn hashed_host_fields() -> Result[(), ()] {
+    let mut key: Bytes = list.new()
+    let _ = result.unwrap(ssh.encode(result.unwrap(ssh.parse_line(ED_LINE)), mut key))
+    let salt = "ARzPSrq2aCzp6kidIUTHZh9lg0I="
+    let mac = "nfm9zK/TYs695nvr6/jqB8fE9jw="
+    let valid = "|1|\(salt)|\(mac) \(ED_LINE)"
+    for bad in [
+        "",
+        clone(string.slice(salt, 0, 27)), "\(salt)=",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAA==",
+    ] {
+        for field in ["|1|\(bad)|\(mac)", "|1|\(salt)|\(bad)"] {
+            let line = "\(field) \(ED_LINE)"
+            assert(trust("@revoked \(line)", 22, key) == Error(InvalidHosts))
+            assert(trust("\(line)\n\(valid)", 2022, key) == Ok(()))
+        }
+    }
+    assert(trust("\(valid)\n@revoked \(valid)", 2022, key) == Error(RevokedKey))
+    Ok(())
+}
+
+@test
 fn ss5_openssh_signing() -> Result[(), ()] {
     let der = hex_bytes(
         "302e020100300506032b657004220420182e1f66579280b89da5ee31e24365921f882cade437fcca3151f4c002364b91",

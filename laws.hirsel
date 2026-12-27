@@ -455,7 +455,18 @@ fn exact_binding() -> bool {
 fn refused_kind(text: String, kind: String) -> bool {
     match sig.verify(parsed(text), "file", string.as_bytes(MSG)) {
         Error(Unsupported(kind: k)) => k == kind,
-        _ => false,
+        Ok(..)
+            | Error(
+                sig.Malformed
+                    | sig.TooLarge
+                    | sig.Version
+                    | sig.Hash
+                    | sig.Namespace
+                    | sig.Unsupported(..)
+                    | sig.BadSignature
+                    | sig.Key(..)
+                    | sig.Sign(..),
+            ) => false,
     }
 }
 
@@ -721,7 +732,18 @@ fn ss5_openssh_signing() -> Result[(), ()] {
     assert(
         match sig.sign(denied, random, "git", b"commit", mut out) {
             Error(Sign(Denied)) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    sig.Malformed
+                        | sig.TooLarge
+                        | sig.Version
+                        | sig.Hash
+                        | sig.Namespace
+                        | sig.Unsupported(..)
+                        | sig.BadSignature
+                        | sig.Key(..)
+                        | sig.Sign(Denied | Invalid | Tampered | Capacity(..)),
+                ) => false,
         },
     )
     assert(string.byte_len(out) == 0)

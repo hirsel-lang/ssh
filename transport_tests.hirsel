@@ -326,7 +326,26 @@ fn initial_negotiation() -> Result[(), ()] {
     assert(
         match negotiate(b, true, HOST_KEYS) {
             Error(Algorithm) => true,
-            _ => false
+            Ok(..)
+                | Error(
+                    client.Protocol
+                        | client.Truncated
+                        | client.Limit
+                        | client.Integrity
+                        | client.Algorithm
+                        | client.Signature
+                        | client.Host(..)
+                        | client.Unpinned(..)
+                        | client.Signing
+                        | client.Authentication
+                        | client.AgentFailure
+                        | client.Disconnected
+                        | client.Network
+                        | client.Refused
+                        | client.Closed
+                        | client.Window
+                        | client.WrongState,
+                ) => false
         },
     )
     let mut credit = 4294967294u64
@@ -350,14 +369,52 @@ fn rsa_selection() -> Result[(), ()] {
     assert(
         match positive(hex_bytes("ffffffff"), mut i, 32) {
             Error(Truncated) => true,
-            _ => false
+            Ok(..)
+                | Error(
+                    client.Protocol
+                        | client.Truncated
+                        | client.Limit
+                        | client.Integrity
+                        | client.Algorithm
+                        | client.Signature
+                        | client.Host(..)
+                        | client.Unpinned(..)
+                        | client.Signing
+                        | client.Authentication
+                        | client.AgentFailure
+                        | client.Disconnected
+                        | client.Network
+                        | client.Refused
+                        | client.Closed
+                        | client.Window
+                        | client.WrongState,
+                ) => false
         },
     )
     i = 0
     assert(
         match positive(hex_bytes("00000002007f"), mut i, 32) {
             Error(Protocol) => true,
-            _ => false
+            Ok(..)
+                | Error(
+                    client.Protocol
+                        | client.Truncated
+                        | client.Limit
+                        | client.Integrity
+                        | client.Algorithm
+                        | client.Signature
+                        | client.Host(..)
+                        | client.Unpinned(..)
+                        | client.Signing
+                        | client.Authentication
+                        | client.AgentFailure
+                        | client.Disconnected
+                        | client.Network
+                        | client.Refused
+                        | client.Closed
+                        | client.Window
+                        | client.WrongState,
+                ) => false
         },
     )
     Ok(())

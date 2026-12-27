@@ -154,7 +154,7 @@ fn signature(
     let sig_kind: String = clone(text)
     let is_unsupported = match view key {
         Unsupported(kind: _) => true,
-        _ => false,
+        ssh.Ed25519(..) | ssh.SkEd25519(..) => false,
     }
     if is_unsupported {
         if !ssh.algorithm_name(kind) {
@@ -177,7 +177,7 @@ fn signature(
             let counter: u32 = std.cursor.take_be(mut reader) ?=> |_| Malformed
             Some(SkFields(flags: flags, counter: counter))
         }
-        _ => None,
+        ssh.Ed25519(..) | ssh.Unsupported(..) => None,
     }
     std.cursor.end(reader) ?=> |_| Malformed
     Ok((take sig_kind, take sig, sk))
@@ -250,7 +250,7 @@ pub fn parse(armored_or_binary: Bytes) -> Result[Sshsig, SshsigError] {
 pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, SshsigError] {
     match view sig.key {
         Unsupported(kind: kind) => return Error(Unsupported(kind: clone(kind))),
-        _ => {}
+        ssh.Ed25519(..) | ssh.SkEd25519(..) => {}
     }
     if string.byte_len(namespace) == 0 || namespace != sig.namespace {
         return Error(Namespace)

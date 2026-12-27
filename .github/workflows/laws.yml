@@ -55,6 +55,12 @@ jobs:
         hirsel.ai/ssh@1/laws/ss4_strict_blobs
         hirsel.ai/ssh@1/laws/ss5_openssh_signing
         hirsel.ai/ssh@1/laws/ss7_no_torsion_forgery
+        hirsel.ai/ssh@1/client/banner_limits_and_errors
+        hirsel.ai/ssh@1/client/banner_preserves_following_packet
+        hirsel.ai/ssh@1/client/packet_padding_and_limits
+        hirsel.ai/ssh@1/curve/rfc7748_section_5_2
+        hirsel.ai/ssh@1/curve/square_and_encoding
+        hirsel.ai/ssh@1/laws/hashed_host_fields
       floors: '{".":32}'
       corpus: |-
         . --exact hirsel.ai/ssh@1/laws/openssh_security_key_binding

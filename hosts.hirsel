@@ -17,18 +17,15 @@ pub opaque type Policy {
 
 // How many strings follow the kind in a key blob OpenSSH can read, 0 for any other kind.
 fn key_fields(kind: Bytes) -> u64 {
-    if kind == b"ssh-ed25519" {
-        1
-    } else if kind == b"ssh-rsa"
-        || kind == b"ecdsa-sha2-nistp256"
-        || kind == b"ecdsa-sha2-nistp384"
-        || kind == b"ecdsa-sha2-nistp521"
-        || kind == b"sk-ssh-ed25519@openssh.com" {
-        2
-    } else if kind == b"sk-ecdsa-sha2-nistp256@openssh.com" {
-        3
-    } else {
-        0
+    match kind {
+        b"ssh-ed25519" => 1,
+        b"ssh-rsa"
+            | b"ecdsa-sha2-nistp256"
+            | b"ecdsa-sha2-nistp384"
+            | b"ecdsa-sha2-nistp521"
+            | b"sk-ssh-ed25519@openssh.com" => 2,
+        b"sk-ecdsa-sha2-nistp256@openssh.com" => 3,
+        _ => 0,
     }
 }
 

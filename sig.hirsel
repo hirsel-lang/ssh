@@ -75,15 +75,6 @@ pub fn signed_data(namespace: String, hash: SshsigHash, msg: Bytes) -> Bytes {
     out
 }
 
-fn base64_digit(c: u8) -> bool {
-    (c >= b'A' && c <= b'Z')
-        || (c >= b'a' && c <= b'z')
-        || (c >= b'0' && c <= b'9')
-        || c == b'+'
-        || c == b'/'
-        || c == b'='
-}
-
 // The armored form: header, LF, non-empty lines of base64 digits, the footer and one
 // optional LF, CRLF read as LF. The joined base64 must be canonical.
 fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
@@ -110,9 +101,6 @@ fn dearmor(text: Bytes) -> Result[Bytes, SshsigError] {
             break
         }
         if start == at {
-            return Error(Malformed)
-        }
-        if !std.list.all(line, base64_digit) {
             return Error(Malformed)
         }
         if list.len(digits) + list.len(line) > (MAX_SIG + 2) / 3 * 4 {

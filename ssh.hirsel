@@ -27,6 +27,9 @@ pub const MAX_LINE: u64 = 32768
 
 const ED25519: String = "ssh-ed25519"
 
+// An Ed25519 key blob: the 11-byte name and the 32-byte key, each behind its length.
+const ED_BLOB: u64 = 51
+
 const SK_ED25519: String = "sk-ssh-ed25519@openssh.com"
 
 // An RFC 4251 section 5 `string`: a big-endian uint32 length and that many bytes.
@@ -236,7 +239,7 @@ pub fn encode(k: Key, mut out: Bytes) -> Result[u64, KeyError] {
 /// form `ssh-keygen -l` prints, and returns the bytes appended. Errors as `encode`, with
 /// `out` at its entry length. Alloc: the blob and GROWTH of out.
 pub fn fingerprint(k: Key, mut out: String) -> Result[u64, KeyError] {
-    let mut blob: Bytes = list.new()
+    let mut blob: Bytes = list.with_capacity(ED_BLOB)
     let _ = encode(k, mut blob)?
     Ok(push_fingerprint(blob, mut out))
 }

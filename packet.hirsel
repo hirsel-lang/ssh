@@ -73,15 +73,18 @@ type Cipher {
     nonce: secret.Nonce
 }
 
+const PAD_POOL: u64 = 4096
+
 type Direction {
     cipher: Option[Cipher],
-    padding: List[Bytes],
+    pad_pool: Bytes,
+    pad_at: u64,
     traffic: u64,
     sequence: u64
 }
 
 fn plain() -> Direction {
-    Direction(cipher: None, padding: list.new(), traffic: 0, sequence: 0)
+    Direction(cipher: None, pad_pool: list.new(), pad_at: 0, traffic: 0, sequence: 0)
 }
 
 fn protected(take key: Bytes, take nonce: Bytes) -> Result[Direction, Failure] {
@@ -93,7 +96,8 @@ fn protected(take key: Bytes, take nonce: Bytes) -> Result[Direction, Failure] {
     let sealed = secret.seal(take key, uses) ?=> |_| Integrity
     Ok(Direction(
         cipher: Some(Cipher(key: take sealed, alg, nonce: Public(take nonce))),
-        padding: list.new(),
+        pad_pool: list.new(),
+        pad_at: 0,
         traffic: 0,
         sequence: 0,
     ))
@@ -145,16 +149,19 @@ fn frame(
         4 + (16 - (n + 5) % 16) % 16
     }
     let size = 1 + n + pad
-    let slot = pad - 4
-    while list.len(d.padding) <= slot {
-        list.push(mut d.padding, list.new())
+    if list.len(d.pad_pool) - d.pad_at < pad {
+        if list.capacity(d.pad_pool) < PAD_POOL {
+            d.pad_pool = list.with_capacity(PAD_POOL)
+        }
+        list.clear(mut d.pad_pool)
+        host.random(random, mut d.pad_pool)
+        d.pad_at = 0
     }
-    if list.capacity(d.padding[slot]) == 0 {
-        d.padding[slot] = list.with_capacity(pad)
-    }
-    host.random(random, mut d.padding[slot])
+    let pad_start = d.pad_at
+    d.pad_at += pad
+    let padding = list.slice(d.pad_pool, pad_start, pad_start + pad)
     if let Some(c) = view d.cipher {
-        write_body(mut body, head, data, size, d.padding[slot])
+        write_body(mut body, head, data, size, padding)
         list.clear(mut packet)
         let length = list.slice(body, 0, 4)
         list.reserve(mut packet, size + 20)
@@ -169,7 +176,7 @@ fn frame(
         )
             ?=> |_| Integrity
     } else {
-        write_body(mut packet, head, data, size, d.padding[slot])
+        write_body(mut packet, head, data, size, padding)
     }
     advance(mut d, list.len(packet))
 }

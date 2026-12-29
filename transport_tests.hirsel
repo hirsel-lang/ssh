@@ -150,6 +150,8 @@ fn packet_padding_and_limits() -> Result[(), ()] {
         }
         let random = provide.random(23)
         let control = provide.random(23)
+        let mut control_pool = entropy(control, PAD_POOL)
+        let mut control_at = 0u64
         let mut body: Bytes = list.new()
         let mut packet: Bytes = list.new()
         assert(frame(mut tx, random, b"", b"", mut body, mut packet) == Error(Limit))
@@ -169,7 +171,12 @@ fn packet_padding_and_limits() -> Result[(), ()] {
             assert(decoded == payload)
             let size: u32 = list.word_be(packet, 0)
             let pad: u64 = int.widen(size) - 1 - n
-            let expected = entropy(control, pad)
+            if list.len(control_pool) - control_at < pad {
+                control_pool = entropy(control, PAD_POOL)
+                control_at = 0
+            }
+            let expected = list.slice(control_pool, control_at, control_at + pad)
+            control_at += pad
             if encrypted {
                 assert(pad >= 4 && pad <= 19 && size % 16 == 0)
                 assert(list.slice(body, 5 + n, list.len(body)) == expected)
@@ -178,6 +185,24 @@ fn packet_padding_and_limits() -> Result[(), ()] {
                 assert(list.slice(packet, 5 + n, list.len(packet)) == expected)
             }
             assert(tx.sequence == i && rx.sequence == i && tx.traffic == rx.traffic)
+        }
+        // Exhaust the padding pool and verify the refill draws fresh randomness.
+        tx.pad_at = list.len(tx.pad_pool) - 3
+        let refill_expected = entropy(control, PAD_POOL)
+        result.unwrap(frame(mut tx, random, b"z", b"", mut body, mut packet))
+        let refill_decoded = result.unwrap(unpack(mut rx, packet))
+        assert(refill_decoded == b"z")
+        let refill_size: u32 = list.word_be(packet, 0)
+        let refill_pad: u64 = int.widen(refill_size) - 2
+        if encrypted {
+            assert(
+                list.slice(body, 6, list.len(body)) == list.slice(refill_expected, 0, refill_pad),
+            )
+        } else {
+            assert(
+                list.slice(packet, 6, list.len(packet))
+                    == list.slice(refill_expected, 0, refill_pad),
+            )
         }
         tx.sequence = 4294967294
         result.unwrap(frame(mut tx, random, b"x", b"", mut body, mut packet))

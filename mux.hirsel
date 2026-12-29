@@ -43,6 +43,7 @@ pub opaque type Mux {
     channels: List[Channel],
     next_id: ChannelId,
     poll_cursor: u64,
+    tx_head: Bytes,
     closed: bool
 }
 
@@ -52,6 +53,7 @@ pub fn from_session(take session: client.Session) -> Mux {
         channels: list.new(),
         next_id: 0u32,
         poll_cursor: 0,
+        tx_head: list.with_capacity(16),
         closed: false,
     )
 }
@@ -211,10 +213,12 @@ fn ack_rx(mut m: Mux, idx: u64, consumed: u64, until: Until) -> Result[(), clien
         && m.channels[idx].rx_unacked >= WINDOW / 2 {
         let increment: u32 = int.narrow(m.channels[idx].rx_unacked)
         let peer = m.channels[idx].peer
-        let mut adjust = addressed(93, peer)
-        list.put_word_be(mut adjust, increment)
+        list.clear(mut m.tx_head)
+        list.push(mut m.tx_head, 93u8)
+        list.put_word_be(mut m.tx_head, peer)
+        list.put_word_be(mut m.tx_head, increment)
         client.renew(mut m.t, until)?
-        client.send_packet(mut m.t, adjust, until)?
+        client.send_packet(mut m.t, m.tx_head, until)?
         m.channels[idx].rx_remaining += m.channels[idx].rx_unacked
         m.channels[idx].rx_unacked = 0
     }
@@ -657,13 +661,15 @@ fn write_one(
     let peer = m.channels[idx].peer
     m.closed = true
     client.renew(mut m.t, until)?
-    let mut head = addressed(94, peer)
     let size: u32 = int.narrow(n)
-    list.put_word_be(mut head, size)
+    list.clear(mut m.tx_head)
+    list.push(mut m.tx_head, 94u8)
+    list.put_word_be(mut m.tx_head, peer)
+    list.put_word_be(mut m.tx_head, size)
     if flush_now {
-        client.send_data(mut m.t, head, list.slice(data, 0, n), until)?
+        client.send_data(mut m.t, m.tx_head, list.slice(data, 0, n), until)?
     } else {
-        client.queue_data(mut m.t, head, list.slice(data, 0, n), until)?
+        client.queue_data(mut m.t, m.tx_head, list.slice(data, 0, n), until)?
     }
     m.channels[idx].credit -= n
     m.closed = false

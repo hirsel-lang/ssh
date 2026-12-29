@@ -98,6 +98,7 @@ pub opaque type Sftp {
     channel: mux.ChannelId,
     next_id: u32,
     posix_rename: bool,
+    tx: Bytes,
     rx: Bytes,
     rx_at: u64,
     closed: bool
@@ -124,16 +125,14 @@ fn next_req_id(mut s: Sftp) -> u32 {
     id
 }
 
-fn begin_packet(tag: u8) -> Bytes {
-    let mut b: Bytes = list.with_capacity(64)
-    list.put_word_be(mut b, 0u32)
-    list.push(mut b, tag)
-    b
+fn begin_tx(mut s: Sftp, tag: u8) {
+    list.clear(mut s.tx)
+    list.put_word_be(mut s.tx, 0u32)
+    list.push(mut s.tx, tag)
 }
 
-fn finish_packet(take raw: Bytes) -> Result[Bytes, SftpError] {
-    let mut b = take raw
-    let total = list.len(b)
+fn finish_tx(mut s: Sftp) -> Result[(), SftpError] {
+    let total = list.len(s.tx)
     if total < 5 {
         return Error(Protocol("empty sftp packet"))
     }
@@ -142,8 +141,8 @@ fn finish_packet(take raw: Bytes) -> Result[Bytes, SftpError] {
         return Error(TooLarge)
     }
     let len32: u32 = int.narrow(payload_len)
-    list.set_word_be(mut b, 0, len32)
-    Ok(take b)
+    list.set_word_be(mut s.tx, 0, len32)
+    Ok(())
 }
 
 fn read_u32(b: Bytes, mut at: u64) -> Result[u32, SftpError] {
@@ -285,15 +284,26 @@ fn open_flags_mask(flags: List[OpenFlags]) -> u32 {
     mask
 }
 
-fn parse_status(b: Bytes, mut at: u64) -> Result[(u32, String), SftpError] {
+fn parse_status(
+    b: Bytes,
+    mut at: u64,
+    skip_msg_code: Option[u32],
+) -> Result[(u32, String), SftpError] {
     let code = read_u32(b, mut at)?
     let msg = if at < list.len(b) {
-        let text = read_string(b, mut at)?
+        let raw = read_bytes(b, mut at)?
+        let Some(text) = string.view_utf8(raw) else {
+            return Error(Protocol("invalid utf-8 in sftp string"))
+        }
+        let cloned = match skip_msg_code {
+            Some(ignore) if ignore == code => "",
+            None | Some(_) => clone(text),
+        }
         if at < list.len(b) {
             let _ = read_bytes(b, mut at)?
         }
         check_end(b, at)?
-        take text
+        take cloned
     } else {
         ""
     }
@@ -337,15 +347,6 @@ fn consume_packet(mut s: Sftp, end: u64) {
     compact_rx(mut s)
 }
 
-fn try_take_packet(mut s: Sftp) -> Result[Option[Bytes], SftpError] {
-    let Some((start, end)) = peek_packet(s)? else {
-        return Ok(None)
-    }
-    let packet = clone(list.slice(s.rx, start, end))
-    consume_packet(mut s, end)
-    Ok(Some(take packet))
-}
-
 fn pump_channel_once(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] waits {
     let held = list.len(s.rx) - s.rx_at
     let cap = MAX_RX_BUFFER - held
@@ -369,13 +370,17 @@ fn pump_channel_once(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), Sf
     }
 }
 
-fn read_packet(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[Bytes, SftpError] waits {
+fn wait_packet_range(
+    mut s: Sftp,
+    mut m: mux.Mux,
+    until: Until,
+) -> Result[(u64, u64), SftpError] waits {
     if s.closed {
         return Error(Ssh(Closed))
     }
     loop {
-        if let Some(take pkt) = try_take_packet(mut s)? {
-            return Ok(take pkt)
+        if let Some(range) = peek_packet(s)? {
+            return Ok(range)
         }
         pump_channel_once(mut s, mut m, until)?
     }
@@ -403,20 +408,49 @@ fn send_framed(
     Ok(())
 }
 
-fn expect_reply(
+fn send_tx(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] waits {
+    finish_tx(mut s)?
+    if s.closed {
+        return Error(Ssh(Closed))
+    }
+    let n = list.len(s.tx)
+    let mut at = 0u64
+    while at < n {
+        let wrote = mux.write(mut m, s.channel, list.slice(s.tx, at, n), until) ?=> |e| Ssh(e)
+        if wrote > 0 {
+            at += wrote
+        } else {
+            pump_channel_once(mut s, mut m, until)?
+        }
+    }
+    Ok(())
+}
+
+fn expect_reply_range(
     mut s: Sftp,
     mut m: mux.Mux,
     req_id: u32,
     until: Until,
-) -> Result[(u8, Bytes), SftpError] waits {
-    let pkt = read_packet(mut s, mut m, until)?
-    let tag = pkt[0]
-    let mut at = 1u64
-    let reply_id = read_u32(pkt, mut at)?
-    if reply_id != req_id {
-        return Error(Protocol("sftp request id mismatch"))
+) -> Result[(u8, u64, u64), SftpError] waits {
+    let (start, end) = wait_packet_range(mut s, mut m, until)?
+    let header_res: Result[u8, SftpError] = {
+        let pkt = list.slice(s.rx, start, end)
+        let tag = pkt[0]
+        let mut at = 1u64
+        let reply_id = read_u32(pkt, mut at)?
+        if reply_id != req_id {
+            Error(Protocol("sftp request id mismatch"))
+        } else {
+            Ok(tag)
+        }
     }
-    Ok((tag, take pkt))
+    match take header_res {
+        Ok(tag) => Ok((tag, start, end)),
+        Error(take e) => {
+            consume_packet(mut s, end)
+            Error(take e)
+        },
+    }
 }
 
 fn expect_ok_status(
@@ -425,16 +459,25 @@ fn expect_ok_status(
     req_id: u32,
     until: Until,
 ) -> Result[(), SftpError] waits {
-    let (tag, pkt) = expect_reply(mut s, mut m, req_id, until)?
-    if tag != FXP_STATUS {
-        return Error(Protocol("expected sftp status"))
+    let (tag, start, end) = expect_reply_range(mut s, mut m, req_id, until)?
+    let res: Result[(), SftpError] = if tag != FXP_STATUS {
+        Error(Protocol("expected sftp status"))
+    } else {
+        let pkt = list.slice(s.rx, start, end)
+        let mut at = 5u64
+        match parse_status(pkt, mut at, Some(FX_OK)) {
+            Ok((code, msg)) => {
+                if code != FX_OK {
+                    Error(Status(code, take msg))
+                } else {
+                    Ok(())
+                }
+            },
+            Error(e) => Error(e),
+        }
     }
-    let mut at = 5u64
-    let (code, msg) = parse_status(pkt, mut at)?
-    if code != FX_OK {
-        return Error(Status(code, take msg))
-    }
-    Ok(())
+    consume_packet(mut s, end)
+    res
 }
 
 fn expect_attrs(
@@ -443,18 +486,29 @@ fn expect_attrs(
     req_id: u32,
     until: Until,
 ) -> Result[Attrs, SftpError] waits {
-    let (tag, pkt) = expect_reply(mut s, mut m, req_id, until)?
-    let mut at = 5u64
-    if tag == FXP_ATTRS {
-        let attrs = decode_attrs(pkt, mut at)?
-        check_end(pkt, at)?
-        return Ok(attrs)
+    let (tag, start, end) = expect_reply_range(mut s, mut m, req_id, until)?
+    let res: Result[Attrs, SftpError] = {
+        let pkt = list.slice(s.rx, start, end)
+        let mut at = 5u64
+        if tag == FXP_ATTRS {
+            match decode_attrs(pkt, mut at) {
+                Ok(attrs) => match check_end(pkt, at) {
+                    Ok(()) => Ok(attrs),
+                    Error(e) => Error(e),
+                },
+                Error(e) => Error(e),
+            }
+        } else if tag == FXP_STATUS {
+            match parse_status(pkt, mut at, None) {
+                Ok((code, msg)) => Error(Status(code, take msg)),
+                Error(e) => Error(e),
+            }
+        } else {
+            Error(Protocol("expected sftp attrs or status"))
+        }
     }
-    if tag == FXP_STATUS {
-        let (code, msg) = parse_status(pkt, mut at)?
-        return Error(Status(code, take msg))
-    }
-    Error(Protocol("expected sftp attrs or status"))
+    consume_packet(mut s, end)
+    res
 }
 
 fn expect_handle(
@@ -463,21 +517,35 @@ fn expect_handle(
     req_id: u32,
     until: Until,
 ) -> Result[Handle, SftpError] waits {
-    let (tag, pkt) = expect_reply(mut s, mut m, req_id, until)?
-    let mut at = 5u64
-    if tag == FXP_HANDLE {
-        let raw = read_bytes(pkt, mut at)?
-        check_end(pkt, at)?
-        if list.len(raw) == 0 || list.len(raw) > MAX_HANDLE {
-            return Error(Protocol("invalid sftp handle length"))
+    let (tag, start, end) = expect_reply_range(mut s, mut m, req_id, until)?
+    let res: Result[Handle, SftpError] = {
+        let pkt = list.slice(s.rx, start, end)
+        let mut at = 5u64
+        if tag == FXP_HANDLE {
+            match read_bytes(pkt, mut at) {
+                Ok(raw) => match check_end(pkt, at) {
+                    Ok(()) => {
+                        if list.len(raw) == 0 || list.len(raw) > MAX_HANDLE {
+                            Error(Protocol("invalid sftp handle length"))
+                        } else {
+                            Ok(Handle(raw: clone(raw)))
+                        }
+                    },
+                    Error(e) => Error(e),
+                },
+                Error(e) => Error(e),
+            }
+        } else if tag == FXP_STATUS {
+            match parse_status(pkt, mut at, None) {
+                Ok((code, msg)) => Error(Status(code, take msg)),
+                Error(e) => Error(e),
+            }
+        } else {
+            Error(Protocol("expected sftp handle or status"))
         }
-        return Ok(Handle(raw: clone(raw)))
     }
-    if tag == FXP_STATUS {
-        let (code, msg) = parse_status(pkt, mut at)?
-        return Error(Status(code, take msg))
-    }
-    Error(Protocol("expected sftp handle or status"))
+    consume_packet(mut s, end)
+    res
 }
 
 fn validate_path(path: String) -> Result[(), SftpError] {
@@ -523,31 +591,33 @@ pub fn open_client(mut m: mux.Mux, until: Until) -> Result[Sftp, SftpError] wait
         channel,
         next_id: 1u32,
         posix_rename: false,
+        tx: list.with_capacity(256),
         rx: list.new(),
         rx_at: 0,
         closed: false,
     )
-    let mut init = begin_packet(FXP_INIT)
-    list.put_word_be(mut init, SFTP_VERSION)
-    let framed = finish_packet(take init)?
-    if let Error(e) = send_framed(mut s, mut m, framed, until) {
+    begin_tx(mut s, FXP_INIT)
+    list.put_word_be(mut s.tx, SFTP_VERSION)
+    if let Error(e) = send_tx(mut s, mut m, until) {
         let _ = mux.close_channel(mut m, s.channel, until)
         return Error(e)
     }
-    let reply = match read_packet(mut s, mut m, until) {
-        Ok(take p) => take p,
+    let (start, end) = match wait_packet_range(mut s, mut m, until) {
+        Ok(range) => range,
         Error(e) => {
             let _ = mux.close_channel(mut m, s.channel, until)
             return Error(e)
         },
     }
-    match parse_version_reply(reply) {
+    let ver_res = parse_version_reply(list.slice(s.rx, start, end))
+    consume_packet(mut s, end)
+    match take ver_res {
         Ok(has_posix) => {
             s.posix_rename = has_posix
         },
-        Error(e) => {
+        Error(take e) => {
             let _ = mux.close_channel(mut m, s.channel, until)
-            return Error(e)
+            return Error(take e)
         },
     }
     Ok(take s)
@@ -570,10 +640,10 @@ pub fn stat(
 ) -> Result[Attrs, SftpError] waits {
     validate_path(path)?
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_STAT)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, string.as_bytes(path))
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_STAT)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, string.as_bytes(path))
+    send_tx(mut s, mut m, until)?
     expect_attrs(mut s, mut m, id, until)
 }
 
@@ -585,10 +655,10 @@ pub fn lstat(
 ) -> Result[Attrs, SftpError] waits {
     validate_path(path)?
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_LSTAT)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, string.as_bytes(path))
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_LSTAT)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, string.as_bytes(path))
+    send_tx(mut s, mut m, until)?
     expect_attrs(mut s, mut m, id, until)
 }
 
@@ -602,12 +672,12 @@ pub fn open(
 ) -> Result[Handle, SftpError] waits {
     validate_path(path)?
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_OPEN)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, string.as_bytes(path))
-    list.put_word_be(mut req, open_flags_mask(flags))
-    encode_attrs(mut req, attrs)
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_OPEN)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, string.as_bytes(path))
+    list.put_word_be(mut s.tx, open_flags_mask(flags))
+    encode_attrs(mut s.tx, attrs)
+    send_tx(mut s, mut m, until)?
     expect_handle(mut s, mut m, id, until)
 }
 
@@ -624,50 +694,49 @@ pub fn read_at(
         return Error(TooLarge)
     }
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_READ)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, h.raw)
-    list.put_word_be(mut req, offset)
-    list.put_word_be(mut req, len)
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
-    if s.closed {
-        return Error(Ssh(Closed))
-    }
-    loop {
-        if let Some((start, end)) = peek_packet(s)? {
-            let res = {
-                let pkt = list.slice(s.rx, start, end)
-                let tag = pkt[0]
-                let mut at = 1u64
-                let reply_id = read_u32(pkt, mut at)?
-                if reply_id != id {
-                    Error(Protocol("sftp request id mismatch"))
-                } else if tag == FXP_DATA {
-                    let data = read_bytes(pkt, mut at)?
-                    check_end(pkt, at)?
-                    let n = list.len(data)
-                    if n > int.widen(len) {
-                        Error(Protocol("oversized sftp read response"))
-                    } else {
-                        list.append(mut out, data)
-                        Ok(n)
-                    }
-                } else if tag == FXP_STATUS {
-                    let (code, msg) = parse_status(pkt, mut at)?
+    begin_tx(mut s, FXP_READ)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, h.raw)
+    list.put_word_be(mut s.tx, offset)
+    list.put_word_be(mut s.tx, len)
+    send_tx(mut s, mut m, until)?
+    let (tag, start, end) = expect_reply_range(mut s, mut m, id, until)?
+    let res: Result[u64, SftpError] = {
+        let pkt = list.slice(s.rx, start, end)
+        let mut at = 5u64
+        if tag == FXP_DATA {
+            match read_bytes(pkt, mut at) {
+                Ok(data) => match check_end(pkt, at) {
+                    Ok(()) => {
+                        let n = list.len(data)
+                        if n > int.widen(len) {
+                            Error(Protocol("oversized sftp read response"))
+                        } else {
+                            list.append(mut out, data)
+                            Ok(n)
+                        }
+                    },
+                    Error(e) => Error(e),
+                },
+                Error(e) => Error(e),
+            }
+        } else if tag == FXP_STATUS {
+            match parse_status(pkt, mut at, Some(FX_EOF)) {
+                Ok((code, msg)) => {
                     if code == FX_EOF {
                         Ok(0u64)
                     } else {
                         Error(Status(code, take msg))
                     }
-                } else {
-                    Error(Protocol("expected sftp data or status"))
-                }
+                },
+                Error(e) => Error(e),
             }
-            consume_packet(mut s, end)
-            return res
+        } else {
+            Error(Protocol("expected sftp data or status"))
         }
-        pump_channel_once(mut s, mut m, until)?
     }
+    consume_packet(mut s, end)
+    res
 }
 
 pub fn write_at(
@@ -682,12 +751,12 @@ pub fn write_at(
         return Error(TooLarge)
     }
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_WRITE)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, h.raw)
-    list.put_word_be(mut req, offset)
-    ssh.put_string(mut req, data)
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_WRITE)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, h.raw)
+    list.put_word_be(mut s.tx, offset)
+    ssh.put_string(mut s.tx, data)
+    send_tx(mut s, mut m, until)?
     expect_ok_status(mut s, mut m, id, until)
 }
 
@@ -699,10 +768,10 @@ pub fn close_handle(
 ) -> Result[(), SftpError] waits {
     let owned = take h
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_CLOSE)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, owned.raw)
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_CLOSE)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, owned.raw)
+    send_tx(mut s, mut m, until)?
     expect_ok_status(mut s, mut m, id, until)
 }
 
@@ -714,93 +783,102 @@ pub fn readdir(
 ) -> Result[List[DirEntry], SftpError] waits {
     validate_path(path)?
     let open_id = next_req_id(mut s)
-    let mut open_req = begin_packet(FXP_OPENDIR)
-    list.put_word_be(mut open_req, open_id)
-    ssh.put_string(mut open_req, string.as_bytes(path))
-    send_framed(mut s, mut m, finish_packet(take open_req)?, until)?
+    begin_tx(mut s, FXP_OPENDIR)
+    list.put_word_be(mut s.tx, open_id)
+    ssh.put_string(mut s.tx, string.as_bytes(path))
+    send_tx(mut s, mut m, until)?
     let h = expect_handle(mut s, mut m, open_id, until)?
     let mut entries: List[DirEntry] = list.new()
     let mut err: Option[SftpError] = None
     loop {
         let id = next_req_id(mut s)
-        let mut req = begin_packet(FXP_READDIR)
-        list.put_word_be(mut req, id)
-        ssh.put_string(mut req, h.raw)
-        if let Error(e) = send_framed(mut s, mut m, finish_packet(take req)?, until) {
+        begin_tx(mut s, FXP_READDIR)
+        list.put_word_be(mut s.tx, id)
+        ssh.put_string(mut s.tx, h.raw)
+        if let Error(e) = send_tx(mut s, mut m, until) {
             err = Some(e)
             break
         }
-        let (tag, pkt) = match expect_reply(mut s, mut m, id, until) {
-            Ok(pair) => pair,
+        let (tag, start, end) = match expect_reply_range(mut s, mut m, id, until) {
+            Ok(triple) => triple,
             Error(e) => {
                 err = Some(e)
                 break
             },
         }
-        let mut at = 5u64
-        if tag == FXP_NAME {
-            let count: u64 = match read_u32(pkt, mut at) {
-                Ok(c) => int.widen(c),
-                Error(e) => {
-                    err = Some(e)
-                    break
-                },
-            }
-            if list.len(entries) + count > MAX_DIR_ENTRIES {
-                err = Some(TooLarge)
-                break
-            }
-            let mut failed = false
-            for _ in 0u64 .. count {
-                let name = match read_string(pkt, mut at) {
-                    Ok(v) => v,
+        let mut done = false
+        {
+            let pkt = list.slice(s.rx, start, end)
+            let mut at = 5u64
+            if tag == FXP_NAME {
+                match read_u32(pkt, mut at) {
                     Error(e) => {
                         err = Some(e)
-                        failed = true
-                        break
+                        done = true
+                    },
+                    Ok(c) => {
+                        let count: u64 = int.widen(c)
+                        if list.len(entries) + count > MAX_DIR_ENTRIES {
+                            err = Some(TooLarge)
+                            done = true
+                        } else {
+                            let mut failed = false
+                            for _ in 0u64 .. count {
+                                let name = match read_string(pkt, mut at) {
+                                    Ok(v) => v,
+                                    Error(e) => {
+                                        err = Some(e)
+                                        failed = true
+                                        break
+                                    },
+                                }
+                                let longname = match read_string(pkt, mut at) {
+                                    Ok(v) => v,
+                                    Error(e) => {
+                                        err = Some(e)
+                                        failed = true
+                                        break
+                                    },
+                                }
+                                let attrs = match decode_attrs(pkt, mut at) {
+                                    Ok(v) => v,
+                                    Error(e) => {
+                                        err = Some(e)
+                                        failed = true
+                                        break
+                                    },
+                                }
+                                list.push(mut entries, DirEntry(name, longname, attrs))
+                            }
+                            if failed {
+                                done = true
+                            } else if let Error(e) = check_end(pkt, at) {
+                                err = Some(e)
+                                done = true
+                            }
+                        }
                     },
                 }
-                let longname = match read_string(pkt, mut at) {
-                    Ok(v) => v,
+            } else if tag == FXP_STATUS {
+                match parse_status(pkt, mut at, Some(FX_EOF)) {
+                    Ok((code, msg)) => {
+                        if code != FX_EOF {
+                            err = Some(Status(code, take msg))
+                        }
+                        done = true
+                    },
                     Error(e) => {
                         err = Some(e)
-                        failed = true
-                        break
+                        done = true
                     },
                 }
-                let attrs = match decode_attrs(pkt, mut at) {
-                    Ok(v) => v,
-                    Error(e) => {
-                        err = Some(e)
-                        failed = true
-                        break
-                    },
-                }
-                list.push(mut entries, DirEntry(name, longname, attrs))
+            } else {
+                err = Some(Protocol("expected sftp name or status"))
+                done = true
             }
-            if failed {
-                break
-            }
-            if let Error(e) = check_end(pkt, at) {
-                err = Some(e)
-                break
-            }
-        } else if tag == FXP_STATUS {
-            match parse_status(pkt, mut at) {
-                Ok((code, msg)) => {
-                    if code == FX_EOF {
-                        break
-                    }
-                    err = Some(Status(code, take msg))
-                    break
-                },
-                Error(e) => {
-                    err = Some(e)
-                    break
-                },
-            }
-        } else {
-            err = Some(Protocol("expected sftp name or status"))
+        }
+        consume_packet(mut s, end)
+        if done {
             break
         }
     }
@@ -826,20 +904,21 @@ pub fn rename(
         return Error(Status(FX_OP_UNSUPPORTED, "posix-rename@openssh.com not supported by server"))
     }
     let id = next_req_id(mut s)
-    let mut req = begin_packet(
+    begin_tx(
+        mut s,
         if replace {
             FXP_EXTENDED
         } else {
             FXP_RENAME
         },
     )
-    list.put_word_be(mut req, id)
+    list.put_word_be(mut s.tx, id)
     if replace {
-        ssh.put_string(mut req, b"posix-rename@openssh.com")
+        ssh.put_string(mut s.tx, b"posix-rename@openssh.com")
     }
-    ssh.put_string(mut req, string.as_bytes(from))
-    ssh.put_string(mut req, string.as_bytes(to))
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    ssh.put_string(mut s.tx, string.as_bytes(from))
+    ssh.put_string(mut s.tx, string.as_bytes(to))
+    send_tx(mut s, mut m, until)?
     expect_ok_status(mut s, mut m, id, until)
 }
 
@@ -851,10 +930,10 @@ pub fn remove(
 ) -> Result[(), SftpError] waits {
     validate_path(path)?
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_REMOVE)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, string.as_bytes(path))
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_REMOVE)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, string.as_bytes(path))
+    send_tx(mut s, mut m, until)?
     expect_ok_status(mut s, mut m, id, until)
 }
 
@@ -867,11 +946,11 @@ pub fn mkdir(
 ) -> Result[(), SftpError] waits {
     validate_path(path)?
     let id = next_req_id(mut s)
-    let mut req = begin_packet(FXP_MKDIR)
-    list.put_word_be(mut req, id)
-    ssh.put_string(mut req, string.as_bytes(path))
-    encode_attrs(mut req, attrs)
-    send_framed(mut s, mut m, finish_packet(take req)?, until)?
+    begin_tx(mut s, FXP_MKDIR)
+    list.put_word_be(mut s.tx, id)
+    ssh.put_string(mut s.tx, string.as_bytes(path))
+    encode_attrs(mut s.tx, attrs)
+    send_tx(mut s, mut m, until)?
     expect_ok_status(mut s, mut m, id, until)
 }
 
@@ -1164,7 +1243,7 @@ pub fn get_pipelined(
                                         },
                                     }
                                 } else if tag == FXP_STATUS {
-                                    match parse_status(pkt, mut at) {
+                                    match parse_status(pkt, mut at, Some(FX_EOF)) {
                                         Error(e) => Error(e),
                                         Ok((code, msg)) => {
                                             if code == FX_EOF {
@@ -1218,10 +1297,15 @@ pub fn get_pipelined(
                 )
             }
             while list.len(inflight) > 0 {
-                match read_packet(mut s, mut m, until) {
-                    Ok(pkt) => {
-                        let mut at = 1u64
-                        if let Ok(rid) = read_u32(pkt, mut at) {
+                match wait_packet_range(mut s, mut m, until) {
+                    Ok((start, end)) => {
+                        let rid_res = {
+                            let pkt = list.slice(s.rx, start, end)
+                            let mut at = 1u64
+                            read_u32(pkt, mut at)
+                        }
+                        consume_packet(mut s, end)
+                        if let Ok(rid) = rid_res {
                             let _ = take_read_req(mut inflight, rid)
                         } else {
                             break
@@ -1365,7 +1449,7 @@ pub fn put_pipelined(
                         } else if tag != FXP_STATUS {
                             Error(Protocol("expected sftp status for write"))
                         } else {
-                            match parse_status(pkt, mut at) {
+                            match parse_status(pkt, mut at, Some(FX_OK)) {
                                 Error(e) => Error(e),
                                 Ok((code, msg)) => {
                                     if code != FX_OK {
@@ -1407,10 +1491,15 @@ pub fn put_pipelined(
                 )
             }
             while list.len(inflight) > 0 {
-                match read_packet(mut s, mut m, until) {
-                    Ok(pkt) => {
-                        let mut at = 1u64
-                        if let Ok(rid) = read_u32(pkt, mut at) {
+                match wait_packet_range(mut s, mut m, until) {
+                    Ok((start, end)) => {
+                        let rid_res = {
+                            let pkt = list.slice(s.rx, start, end)
+                            let mut at = 1u64
+                            read_u32(pkt, mut at)
+                        }
+                        consume_packet(mut s, end)
+                        if let Ok(rid) = rid_res {
                             let _ = take_write_req(mut inflight, rid)
                         } else {
                             break

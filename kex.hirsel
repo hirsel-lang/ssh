@@ -7,7 +7,7 @@ const HOST_KEYS: String =
 
 const CIPHERS: String = "aes256-gcm@openssh.com,aes128-gcm@openssh.com"
 
-type Transport {
+pkg type Transport {
     io: Stream,
     random: Random,
     clock: Clock,
@@ -17,16 +17,18 @@ type Transport {
     tx: Direction,
     rx: Direction,
     started: u64,
+    rekey_bytes: u64,
+    rekey_count: u64,
     pending: List[Bytes],
     body: Bytes,
     packet: Bytes
 }
 
-fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] waits {
+pkg fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] waits {
     send_data(mut t, b, b"", until)
 }
 
-fn send_data(
+pkg fn send_data(
     mut t: Transport,
     head: Bytes,
     data: Bytes,
@@ -34,6 +36,22 @@ fn send_data(
 ) -> Result[(), Failure] waits {
     frame(mut t.tx, t.random, head, data, mut t.body, mut t.packet)?
     write_to(mut t.io, t.packet, until)
+}
+
+pkg fn set_rekey_bytes(mut t: Transport, limit: u64) {
+    t.rekey_bytes = limit
+}
+
+pkg fn rekey_count(t: Transport) -> u64 {
+    t.rekey_count
+}
+
+pkg fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+    let mut b = message(1)
+    list.put_word_be(mut b, 11u32)
+    ssh.put_string(mut b, b"")
+    ssh.put_string(mut b, b"")
+    send_packet(mut t, b, until)
 }
 
 fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
@@ -286,25 +304,36 @@ fn direction(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Result[Dire
 }
 
 fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, Failure] waits {
+    let mut batch: List[Bytes] = list.new()
     let mut size = 0u64
+    for p in t.pending {
+        size += list.len(p)
+    }
     loop {
         let b = read_packet(mut t, until)?
         if b[0] == 20 {
-            std.list.reverse(mut t.pending)
+            std.list.reverse(mut batch)
+            if list.len(t.pending) != 0 {
+                std.list.reverse(mut t.pending)
+                while let Some(take p) = list.pop(mut t.pending) {
+                    list.push(mut batch, take p)
+                }
+            }
+            t.pending = take batch
             return Ok(take b)
         }
         if initial || (b[0] >= 21 && b[0] < 50) {
             return Error(Protocol)
         }
         size += list.len(b)
-        if size > 4194304 || list.len(t.pending) >= 4096 {
+        if size > 4194304 || list.len(t.pending) + list.len(batch) >= 4096 {
             return Error(Limit)
         }
-        list.push(mut t.pending, take b)
+        list.push(mut batch, take b)
     }
 }
 
-fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] waits {
+pkg fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] waits {
     let initial = list.len(t.id) == 0
     let preferences = preference(t.policy)
     let ours = proposal(t.random, initial, preferences)
@@ -379,22 +408,22 @@ fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] 
     }
     t.rx = take rx
     t.started = host.mono_ns(t.clock)
+    if !initial {
+        t.rekey_count += 1
+    }
     Ok(())
 }
 
-fn renew(mut t: Transport, until: Until) -> Result[(), Failure] waits {
-    if list.len(t.pending) == 0
-        && (
-            t.tx.traffic >= 1073741824
-                || t.rx.traffic >= 1073741824
-                || host.mono_ns(t.clock) - t.started >= 3600000000000
-        ) {
+pkg fn renew(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+    if t.tx.traffic >= t.rekey_bytes
+        || t.rx.traffic >= t.rekey_bytes
+        || host.mono_ns(t.clock) - t.started >= 3600000000000 {
         exchange(mut t, b"", until)?
     }
     Ok(())
 }
 
-fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+pkg fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
     loop {
         renew(mut t, until)?
         let b = match list.pop(mut t.pending) {

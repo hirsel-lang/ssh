@@ -1,0 +1,1698 @@
+// End-to-end scripted-peer laws for ssh.mux, ssh.sftp, and direct-tcpip over real
+// strict-KEX AES-256-GCM SSH-2 connections on std.sim.net + std.sim.fs.
+
+const SERVER_SEED_HEX: String = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+
+const SERVER_PK_HEX: String = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+
+const CLIENT_SEED_HEX: String = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+
+const CLIENT_PK_HEX: String = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+
+fn hex_bytes(s: String) -> Bytes {
+    result.unwrap(std.hex.decode_string(s))
+}
+
+fn make_ed25519_key(seed_hex: String, pk_hex: String) -> Secret[Bytes] {
+    let pk = hex_bytes(pk_hex)
+    let mut blob: Bytes = list.new()
+    let _ = result.unwrap(ssh.encode(Ed25519(clone(pk)), mut blob))
+    let mut pair = hex_bytes(seed_hex)
+    list.append(mut pair, pk)
+    let mut file = clone(b"openssh-key-v1\x00")
+    ssh.put_string(mut file, b"none")
+    ssh.put_string(mut file, b"none")
+    ssh.put_string(mut file, b"")
+    list.put_word_be(mut file, 1u32)
+    ssh.put_string(mut file, blob)
+    let mut block: Bytes = std.list.filled(8, 0u8)
+    list.append(mut block, blob)
+    ssh.put_string(mut block, pair)
+    ssh.put_string(mut block, b"")
+    list.append(mut block, b"\x01\x02\x03\x04\x05")
+    ssh.put_string(mut file, block)
+    let mut armor = "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    std.base64.encode(mut armor, file)
+    string.push(mut armor, "\n-----END OPENSSH PRIVATE KEY-----\n")
+    result.unwrap(client.openssh_ed25519(string.into_bytes(take armor)))
+}
+
+fn server_host_blob() -> Bytes {
+    let mut blob: Bytes = list.new()
+    let _ = result.unwrap(ssh.encode(Ed25519(hex_bytes(SERVER_PK_HEX)), mut blob))
+    blob
+}
+
+fn server_known_hosts_policy() -> hosts.Policy {
+    let blob = server_host_blob()
+    let mut b64 = string.new()
+    std.base64.encode(mut b64, blob)
+    let line = "[loop.example]:22222 ssh-ed25519 \(b64)\n"
+    result.unwrap(hosts.known_hosts(line, "loop.example", 22222))
+}
+
+fn pattern_bytes(n: u64, seed: u8) -> Bytes {
+    let mut out: Bytes = list.with_capacity(n)
+    let mut i = 0u64
+    while i < n {
+        let v: u8 = int.truncate(((i * 131 + int.widen(seed) * 17) ^ (i / 251)) % 256)
+        list.push(mut out, v)
+        i += 1
+    }
+    out
+}
+
+fn drive_clock(take input: std.sim.world.World) waits {
+    let mut world = take input
+    std.sim.world.run(mut world)
+}
+
+fn serve_sim_net(tasks: Tasks, network: Net, clock: Clock, take port: Served[NetOp]) waits {
+    let link = std
+        .sim
+        .net
+        .new(std.sim.net.Config(queue_bytes: 524288, fragment_bytes: 16384, latency_ns: 1))
+    let mut plan = std.sim.world.plan(7)
+    let _ = std.sim.net.serve(tasks, network, link, mut plan, clock, take port)
+}
+
+// --- Minimal real strict-KEX AES-256-GCM SSH-2 server peer ---
+
+type PeerDir {
+    key: Option[Secret[Bytes]],
+    nonce: Bytes,
+    seq: u64
+}
+
+fn peer_plain() -> PeerDir {
+    PeerDir(key: None, nonce: list.new(), seq: 0)
+}
+
+fn peer_protected(take key_bytes: Bytes, take iv: Bytes) -> PeerDir {
+    let sealed = result.unwrap(secret.seal(take key_bytes, "aead(aes256-gcm)"))
+    PeerDir(key: Some(take sealed), nonce: take iv, seq: 0)
+}
+
+fn peer_advance(mut d: PeerDir) {
+    if option.is_some(d.key) {
+        let inv: u64 = list.word_be(d.nonce, 4)
+        list.set_word_be(mut d.nonce, 4, int.wrapping_add(inv, 1u64))
+    }
+    d.seq += 1
+}
+
+type PeerConn {
+    rx: ReadHalf,
+    tx: WriteHalf,
+    buf: Bytes,
+    at: u64,
+    random: Random,
+    host_key: Secret[Bytes],
+    host_blob: Bytes,
+    client_ver: Bytes,
+    server_ver: Bytes,
+    session_id: Bytes,
+    tx_dir: PeerDir,
+    rx_dir: PeerDir
+}
+
+fn peer_fill(mut c: PeerConn, need: u64, until: Until) -> Result[(), ()] waits {
+    let held = list.len(c.buf) - c.at
+    if held >= need {
+        return Ok(())
+    }
+    list.copy_within(mut c.buf, c.at, 0, held)
+    list.truncate(mut c.buf, held)
+    c.at = 0
+    let room = if need < 65536 {
+        65536u64
+    } else {
+        need
+    }
+    list.reserve(mut c.buf, room - held)
+    while list.len(c.buf) < need {
+        let spare = room - list.len(c.buf)
+        match host.recv_bounded(mut c.rx, mut c.buf, spare, until) {
+            Ok(0) => return Error(()),
+            Ok(_) => {},
+            Error(_) => return Error(()),
+        }
+    }
+    Ok(())
+}
+
+fn peer_has_input(mut c: PeerConn, clock: Clock) -> bool waits {
+    if list.len(c.buf) > c.at {
+        return true
+    }
+    match host.recv_ready(mut c.rx, At(clock, host.mono_ns(clock) + 2)) {
+        Ok(()) => true,
+        Error(_) => false,
+    }
+}
+
+fn peer_send(mut c: PeerConn, payload: Bytes, until: Until) -> Result[(), ()] waits {
+    let n = list.len(payload)
+    let pad = if option.is_none(c.tx_dir.key) {
+        4 + (8 - (n + 9) % 8) % 8
+    } else {
+        4 + (16 - (n + 5) % 16) % 16
+    }
+    let size = 1 + n + pad
+    let mut body: Bytes = list.with_capacity(4 + size)
+    list.put_word_be(mut body, (int.narrow(size) : u32))
+    list.push(mut body, int.narrow(pad))
+    list.append(mut body, payload)
+    for _ in 0u64 .. pad {
+        list.push(mut body, 0u8)
+    }
+    let wire = if let Some(k) = view c.tx_dir.key {
+        let mut pkt: Bytes = list.with_capacity(size + 20)
+        let len_aad = list.slice(body, 0, 4)
+        list.append(mut pkt, len_aad)
+        let _ = result
+            .unwrap(secret.aead_seal(
+            k,
+            Aes256Gcm,
+            Public(clone(c.tx_dir.nonce)),
+            len_aad,
+            list.slice(body, 4, size + 4),
+            mut pkt,
+        ))
+        take pkt
+    } else {
+        take body
+    }
+    peer_advance(mut c.tx_dir)
+    std.net.send_all(mut c.tx, wire, b"", until) ?=> |_| ()
+    Ok(())
+}
+
+fn peer_recv_raw(mut c: PeerConn, until: Until) -> Result[Bytes, ()] waits {
+    peer_fill(mut c, 4, until)?
+    let len32: u32 = list.word_be(c.buf, c.at)
+    let n: u64 = int.widen(len32)
+    let total = if option.is_none(c.rx_dir.key) {
+        4 + n
+    } else {
+        4 + n + 16
+    }
+    peer_fill(mut c, total, until)?
+    let frame = list.slice(c.buf, c.at, c.at + total)
+    let payload = if let Some(k) = view c.rx_dir.key {
+        let mut opened: Bytes = list.with_capacity(n)
+        let _ = result
+            .unwrap(secret.aead_open(
+            k,
+            Aes256Gcm,
+            Public(clone(c.rx_dir.nonce)),
+            list.slice(frame, 0, 4),
+            list.slice(frame, 4, total),
+            mut opened,
+        ))
+        let pad: u64 = int.widen(opened[0])
+        let plen = list.len(opened) - 1 - pad
+        clone(list.slice(opened, 1, 1 + plen))
+    } else {
+        let pad: u64 = int.widen(frame[4])
+        let plen = n - 1 - pad
+        clone(list.slice(frame, 5, 5 + plen))
+    }
+    c.at += total
+    peer_advance(mut c.rx_dir)
+    Ok(take payload)
+}
+
+fn peer_mpint(mut out: Bytes, value: Bytes) {
+    let mut i = 0u64
+    let n = list.len(value)
+    while i < n && value[i] == 0 {
+        i += 1
+    }
+    if i < n && value[i] >= 128 {
+        list.put_word_be(mut out, (int.narrow(n - i + 1) : u32))
+        list.push(mut out, 0u8)
+        list.append(mut out, list.slice(value, i, n))
+    } else {
+        ssh.put_string(mut out, list.slice(value, i, n))
+    }
+}
+
+fn peer_derive(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Bytes {
+    let mut input: Bytes = list.new()
+    peer_mpint(mut input, k)
+    list.append(mut input, h)
+    list.push(mut input, label)
+    list.append(mut input, id)
+    let digest = sha256.hash(input)
+    let mut out = clone(bytebuf.view_inline(digest, 0, 32))
+    list.truncate(mut out, size)
+    out
+}
+
+fn peer_kex_proposal(random: Random, initial: bool) -> Bytes {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 20u8)
+    let mut cookie: Bytes = list.with_capacity(16)
+    host.random(random, mut cookie)
+    list.append(mut b, cookie)
+    if initial {
+        ssh.put_string(mut b, b"curve25519-sha256,kex-strict-s-v00@openssh.com")
+    } else {
+        ssh.put_string(mut b, b"curve25519-sha256")
+    }
+    ssh.put_string(mut b, b"ssh-ed25519")
+    ssh.put_string(mut b, b"aes256-gcm@openssh.com")
+    ssh.put_string(mut b, b"aes256-gcm@openssh.com")
+    ssh.put_string(mut b, b"hmac-sha2-256")
+    ssh.put_string(mut b, b"hmac-sha2-256")
+    ssh.put_string(mut b, b"none")
+    ssh.put_string(mut b, b"none")
+    ssh.put_string(mut b, b"")
+    ssh.put_string(mut b, b"")
+    list.push(mut b, 0u8)
+    list.put_word_be(mut b, 0u32)
+    b
+}
+
+fn peer_do_kex(
+    mut c: PeerConn,
+    client_kexinit: Bytes,
+    initial: bool,
+    until: Until,
+) -> Result[(), ()] waits {
+    let server_kexinit = peer_kex_proposal(c.random, initial)
+    peer_send(mut c, server_kexinit, until)?
+    let init = peer_recv_raw(mut c, until)?
+    assert(init[0] == 30)
+    let mut at = 1u64
+    let q_c = result.unwrap(client.field(init, mut at))
+    let mut scalar: Bytes = list.with_capacity(32)
+    host.random(c.random, mut scalar)
+    let q_s = option.unwrap(curve.x25519_public(scalar))
+    let shared = option.unwrap(curve.x25519(scalar, q_c))
+    let mut tr: Bytes = list.new()
+    ssh.put_string(mut tr, c.client_ver)
+    ssh.put_string(mut tr, c.server_ver)
+    ssh.put_string(mut tr, client_kexinit)
+    ssh.put_string(mut tr, server_kexinit)
+    ssh.put_string(mut tr, c.host_blob)
+    ssh.put_string(mut tr, q_c)
+    ssh.put_string(mut tr, q_s)
+    peer_mpint(mut tr, shared)
+    let h_arr = sha256.hash(tr)
+    let h = clone(bytebuf.view_inline(h_arr, 0, 32))
+    if initial {
+        c.session_id = clone(h)
+    }
+    let mut raw_sig: Bytes = list.with_capacity(64)
+    let _ = result.unwrap(secret.sign(c.host_key, Ed25519, c.random, h, mut raw_sig))
+    let mut sig_blob: Bytes = list.new()
+    ssh.put_string(mut sig_blob, b"ssh-ed25519")
+    ssh.put_string(mut sig_blob, raw_sig)
+    let mut reply: Bytes = list.new()
+    list.push(mut reply, 31u8)
+    ssh.put_string(mut reply, c.host_blob)
+    ssh.put_string(mut reply, q_s)
+    ssh.put_string(mut reply, sig_blob)
+    peer_send(mut c, reply, until)?
+    peer_send(mut c, b"\x15", until)?
+    c
+        .tx_dir = peer_protected(
+        peer_derive(shared, h, c.session_id, b'D', 32),
+        peer_derive(shared, h, c.session_id, b'B', 12),
+    )
+    let nk = peer_recv_raw(mut c, until)?
+    assert(nk == b"\x15")
+    c
+        .rx_dir = peer_protected(
+        peer_derive(shared, h, c.session_id, b'C', 32),
+        peer_derive(shared, h, c.session_id, b'A', 12),
+    )
+    Ok(())
+}
+
+fn peer_handshake_and_auth(
+    take socket: Socket,
+    random: Random,
+    until: Until,
+) -> Result[PeerConn, ()] waits {
+    let (take rx, take tx) = net.split(take socket)
+    let server_ver = clone(b"SSH-2.0-HirselTest")
+    let mut banner = clone(server_ver)
+    list.append(mut banner, b"\r\n")
+    let mut c = PeerConn(
+        rx: take rx,
+        tx: take tx,
+        buf: list.new(),
+        at: 0,
+        random,
+        host_key: make_ed25519_key(SERVER_SEED_HEX, SERVER_PK_HEX),
+        host_blob: server_host_blob(),
+        client_ver: list.new(),
+        server_ver: take server_ver,
+        session_id: list.new(),
+        tx_dir: peer_plain(),
+        rx_dir: peer_plain(),
+    )
+    std.net.send_all(mut c.tx, banner, b"", until) ?=> |_| ()
+    let mut line: Bytes = list.new()
+    loop {
+        peer_fill(mut c, 1, until)?
+        let b = c.buf[c.at]
+        c.at += 1
+        if b == 10 {
+            if list.len(line) > 0 && line[list.len(line) - 1] == 13 {
+                list.truncate(mut line, list.len(line) - 1)
+            }
+            break
+        }
+        list.push(mut line, b)
+    }
+    c.client_ver = take line
+    let c_kex = peer_recv_raw(mut c, until)?
+    assert(c_kex[0] == 20)
+    peer_do_kex(mut c, c_kex, true, until)?
+    let svc = peer_recv_raw(mut c, until)?
+    assert(svc[0] == 5)
+    let mut svc_ok = clone(svc)
+    svc_ok[0] = 6
+    peer_send(mut c, svc_ok, until)?
+    let auth = peer_recv_raw(mut c, until)?
+    assert(auth[0] == 50)
+    peer_send(mut c, b"\x34", until)?
+    Ok(take c)
+}
+
+fn peer_recv(mut c: PeerConn, until: Until) -> Result[Bytes, ()] waits {
+    loop {
+        let pkt = peer_recv_raw(mut c, until)?
+        if pkt[0] == 20 {
+            peer_do_kex(mut c, pkt, false, until)?
+            continue
+        }
+        if pkt[0] == 1 {
+            return Error(())
+        }
+        return Ok(take pkt)
+    }
+}
+
+fn peer_send_open_ok(
+    mut c: PeerConn,
+    recipient: u32,
+    sender: u32,
+    window: u32,
+    max_pkt: u32,
+    until: Until,
+) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 91u8)
+    list.put_word_be(mut b, recipient)
+    list.put_word_be(mut b, sender)
+    list.put_word_be(mut b, window)
+    list.put_word_be(mut b, max_pkt)
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_open_fail(
+    mut c: PeerConn,
+    recipient: u32,
+    reason: u32,
+    until: Until,
+) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 92u8)
+    list.put_word_be(mut b, recipient)
+    list.put_word_be(mut b, reason)
+    ssh.put_string(mut b, b"connection refused")
+    ssh.put_string(mut b, b"en")
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_window(
+    mut c: PeerConn,
+    recipient: u32,
+    inc: u32,
+    until: Until,
+) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 93u8)
+    list.put_word_be(mut b, recipient)
+    list.put_word_be(mut b, inc)
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_data(
+    mut c: PeerConn,
+    recipient: u32,
+    data: Bytes,
+    until: Until,
+) -> Result[(), ()] waits {
+    let mut b: Bytes = list.with_capacity(9 + list.len(data))
+    list.push(mut b, 94u8)
+    list.put_word_be(mut b, recipient)
+    ssh.put_string(mut b, data)
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_eof(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 96u8)
+    list.put_word_be(mut b, recipient)
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_close(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 97u8)
+    list.put_word_be(mut b, recipient)
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_exit_status(
+    mut c: PeerConn,
+    recipient: u32,
+    code: u32,
+    until: Until,
+) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 98u8)
+    list.put_word_be(mut b, recipient)
+    ssh.put_string(mut b, b"exit-status")
+    list.push(mut b, 0u8)
+    list.put_word_be(mut b, code)
+    peer_send(mut c, b, until)
+}
+
+fn peer_send_success(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] waits {
+    let mut b: Bytes = list.new()
+    list.push(mut b, 99u8)
+    list.put_word_be(mut b, recipient)
+    peer_send(mut c, b, until)
+}
+
+fn connect_client_mux(n: Net, addr: Addr, r: Random, c: Clock, until: Until) -> mux.Mux waits {
+    let sock = result.unwrap(host.connect(n, addr, until))
+    let signer = result
+        .unwrap(client.ed25519_signer(make_ed25519_key(CLIENT_SEED_HEX, CLIENT_PK_HEX)))
+    let session = result
+        .unwrap(client.connect(
+        take sock,
+        r,
+        c,
+        server_known_hosts_policy(),
+        "tester",
+        take signer,
+        until,
+    ))
+    mux.from_session(take session)
+}
+
+// --- Test 1: Concurrent dual-channel non-deadlock (4 MiB stdout on ch0 + 4 MiB stdin on ch1) ---
+
+fn dual_channel_server(take listener: Listener, r: Random, clock: Clock) -> Inline[u8, 32] waits {
+    let mut l = take listener
+    let (sock, _) = result.unwrap(host.accept(mut l, Never))
+    let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
+    let mut blast_client_id = 0u32
+    let mut sink_client_id = 0u32
+    let mut blast_peer_win = 0u64
+    let mut opened = 0u64
+    let mut execs = 0u64
+    while execs < 2 {
+        let pkt = result.unwrap(peer_recv(mut c, Never))
+        if pkt[0] == 90 {
+            let mut at = 1u64
+            let kind = result.unwrap(client.field(pkt, mut at))
+            assert(kind == b"session")
+            let cid = result.unwrap(client.word(pkt, mut at))
+            let win: u64 = int.widen(result.unwrap(client.word(pkt, mut at)))
+            let _ = result.unwrap(client.word(pkt, mut at))
+            if opened == 0 {
+                blast_client_id = cid
+                blast_peer_win = win
+                result.unwrap(peer_send_open_ok(mut c, cid, 100u32, 65536u32, 32768u32, Never))
+            } else {
+                sink_client_id = cid
+                // Small 64 KiB window on sink channel forces 64+ WINDOW_ADJUST exchanges.
+                result.unwrap(peer_send_open_ok(mut c, cid, 101u32, 65536u32, 32768u32, Never))
+            }
+            opened += 1
+        } else if pkt[0] == 98 {
+            let mut at = 1u64
+            let sid = result.unwrap(client.word(pkt, mut at))
+            let req = result.unwrap(client.field(pkt, mut at))
+            let _ = result.unwrap(client.byte(pkt, mut at))
+            if req == b"exec" {
+                let target = if sid == 100 {
+                    blast_client_id
+                } else {
+                    sink_client_id
+                }
+                result.unwrap(peer_send_success(mut c, target, Never))
+                execs += 1
+            }
+        }
+    }
+    let total = 4194304u64
+    let block = pattern_bytes(32768, 0x3a)
+    let mut blast_sent = 0u64
+    let mut blast_done = false
+    let mut sink_got = 0u64
+    let mut sink_unacked = 0u64
+    let mut sink_eof = false
+    let mut sink_hash = std.sha256.start()
+    while !blast_done || !sink_eof {
+        let mut progressed = false
+        if !blast_done && blast_peer_win >= 16384 {
+            let rem = total - blast_sent
+            let chunk = if rem < 16384 {
+                rem
+            } else {
+                16384u64
+            }
+            let off = blast_sent % 32768
+            let slice = list.slice(block, off, off + chunk)
+            result.unwrap(peer_send_data(mut c, blast_client_id, slice, Never))
+            blast_sent += chunk
+            blast_peer_win -= chunk
+            progressed = true
+            if blast_sent == total {
+                result.unwrap(peer_send_eof(mut c, blast_client_id, Never))
+                result.unwrap(peer_send_exit_status(mut c, blast_client_id, 0u32, Never))
+                result.unwrap(peer_send_close(mut c, blast_client_id, Never))
+                blast_done = true
+            }
+        }
+        if !progressed || peer_has_input(mut c, clock) {
+            let pkt = result.unwrap(peer_recv(mut c, Never))
+            let mut at = 1u64
+            if pkt[0] == 93 {
+                let sid = result.unwrap(client.word(pkt, mut at))
+                let inc: u64 = int.widen(result.unwrap(client.word(pkt, mut at)))
+                if sid == 100 {
+                    blast_peer_win += inc
+                }
+            } else if pkt[0] == 94 {
+                let sid = result.unwrap(client.word(pkt, mut at))
+                assert(sid == 101)
+                let data = result.unwrap(client.field(pkt, mut at))
+                let n = list.len(data)
+                std.sha256.add(mut sink_hash, data, 0, n)
+                sink_got += n
+                sink_unacked += n
+                if sink_unacked >= 32768 {
+                    result
+                        .unwrap(peer_send_window(
+                        mut c,
+                        sink_client_id,
+                        (int.narrow(sink_unacked) : u32),
+                        Never,
+                    ))
+                    sink_unacked = 0
+                }
+            } else if pkt[0] == 96 {
+                let sid = result.unwrap(client.word(pkt, mut at))
+                if sid == 101 {
+                    sink_eof = true
+                    result.unwrap(peer_send_eof(mut c, sink_client_id, Never))
+                    result.unwrap(peer_send_exit_status(mut c, sink_client_id, 0u32, Never))
+                    result.unwrap(peer_send_close(mut c, sink_client_id, Never))
+                }
+            }
+        }
+    }
+    assert(sink_got == total)
+    let _ = peer_recv(mut c, Never)
+    std.sha256.finish(sink_hash)
+}
+
+@test
+fn test1_concurrent_dual_channel_non_deadlock(tasks: Tasks) -> Result[(), ()] waits {
+    let (world, clock) = std.sim.world.new(11, 0, 0)
+    let (network, port) = provide.net(bytes 1048576)
+    let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+    let net_srv = task.spawn(tasks, bytes 2097152, tasks, network, clock, take port, serve_sim_net)
+    let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+    let peer = task.spawn(
+        tasks,
+        bytes 8388608,
+        take listener,
+        provide.random(12),
+        clock,
+        dual_channel_server,
+    )
+    let mut m = connect_client_mux(network, addr, provide.random(13), clock, Never)
+    let ch_blast = result.unwrap(mux.open_exec(mut m, "blast", [], Never))
+    let ch_sink = result.unwrap(mux.open_exec(mut m, "sink", [], Never))
+    assert(ch_blast == 0 && ch_sink == 1)
+    let total = 4194304u64
+    let expected_blast_block = pattern_bytes(32768, 0x3a)
+    let mut expected_blast_h = std.sha256.start()
+    for _ in 0u64 .. 128 {
+        std.sha256.add(mut expected_blast_h, expected_blast_block, 0, 32768)
+    }
+    let expected_blast = std.sha256.finish(expected_blast_h)
+    let sink_block = pattern_bytes(32768, 0x71)
+    let mut expected_sink_h = std.sha256.start()
+    for _ in 0u64 .. 128 {
+        std.sha256.add(mut expected_sink_h, sink_block, 0, 32768)
+    }
+    let expected_sink = std.sha256.finish(expected_sink_h)
+    let mut blast_h = std.sha256.start()
+    let mut blast_got = 0u64
+    let mut blast_closed = false
+    let mut sink_sent = 0u64
+    let mut sink_closed = false
+    while !blast_closed || !sink_closed {
+        if sink_sent < total && mux.writable(m, ch_sink) > 0 {
+            let off = sink_sent % 32768
+            let rem = total - sink_sent
+            let take_n = if rem < 32768 - off {
+                rem
+            } else {
+                32768 - off
+            }
+            let wrote = result
+                .unwrap(mux.write(mut m, ch_sink, list.slice(sink_block, off, off + take_n), Never))
+            sink_sent += wrote
+            if sink_sent == total {
+                result.unwrap(mux.send_eof(mut m, ch_sink, Never))
+            }
+        }
+        let ev = result.unwrap(mux.poll(mut m, Never))
+        match take ev {
+            Data(id, data) => {
+                assert(id == ch_blast)
+                std.sha256.add(mut blast_h, data, 0, list.len(data))
+                blast_got += list.len(data)
+            },
+            Closed(id) => {
+                if id == ch_blast {
+                    blast_closed = true
+                } else if id == ch_sink {
+                    sink_closed = true
+                }
+            },
+            Writable(_) | Eof(_) | Exit(_, _) | ExtendedStderr(_, _) => {},
+        }
+    }
+    assert(blast_got == total)
+    assert(std.sha256.finish(blast_h) == expected_blast)
+    result.unwrap(mux.close(take m, Never))
+    let server_sink_digest = result.unwrap(task.join(take peer))
+    assert(server_sink_digest == expected_sink)
+    result.unwrap(task.join(take net_srv))
+    result.unwrap(task.join(take driver))
+    Ok(())
+}
+
+// --- SFTP scripted peer supporting rekeys, short reads, out-of-order replies, fragmentation, posix-rename ---
+
+type SftpPeerCfg: send {
+    advertise_posix_rename: bool,
+    short_read_cap: u64,
+    reverse_batch: u64,
+    fragment_bytes: u64,
+    initial_file: Bytes
+}
+
+type PendingSftpRead {
+    id: u32,
+    offset: u64,
+    len: u64
+}
+
+fn sftp_frame(tag: u8, body: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(5 + list.len(body))
+    list.put_word_be(mut out, (int.narrow(1 + list.len(body)) : u32))
+    list.push(mut out, tag)
+    list.append(mut out, body)
+    out
+}
+
+fn sftp_status_pkt(id: u32, code: u32, msg: Bytes) -> Bytes {
+    let mut b: Bytes = list.new()
+    list.put_word_be(mut b, id)
+    list.put_word_be(mut b, code)
+    ssh.put_string(mut b, msg)
+    ssh.put_string(mut b, b"en")
+    sftp_frame(101u8, b)
+}
+
+fn sftp_send_bytes(
+    mut c: PeerConn,
+    recipient: u32,
+    mut peer_win: u64,
+    raw: Bytes,
+    fragment: u64,
+    until: Until,
+) -> Result[(), ()] waits {
+    let n = list.len(raw)
+    let mut at = 0u64
+    let step = if fragment > 0 {
+        fragment
+    } else {
+        32768u64
+    }
+    while at < n {
+        while peer_win == 0 {
+            let pkt = peer_recv(mut c, until)?
+            if pkt[0] == 93 {
+                let mut i = 1u64
+                let _ = result.unwrap(client.word(pkt, mut i))
+                peer_win += int.widen(result.unwrap(client.word(pkt, mut i)))
+            }
+        }
+        let mut take_n = n - at
+        if take_n > step {
+            take_n = step
+        }
+        if take_n > peer_win {
+            take_n = peer_win
+        }
+        peer_send_data(mut c, recipient, list.slice(raw, at, at + take_n), until)?
+        peer_win -= take_n
+        at += take_n
+    }
+    Ok(())
+}
+
+fn sftp_build_read_reply(file_data: Bytes, req: PendingSftpRead, cap: u64) -> Bytes {
+    let flen = list.len(file_data)
+    if req.offset >= flen {
+        return sftp_status_pkt(req.id, 1u32, b"eof")
+    }
+    let mut n = flen - req.offset
+    if n > req.len {
+        n = req.len
+    }
+    if cap > 0 && n > cap {
+        n = cap
+    }
+    let mut b: Bytes = list.with_capacity(8 + n)
+    list.put_word_be(mut b, req.id)
+    ssh.put_string(mut b, list.slice(file_data, req.offset, req.offset + n))
+    sftp_frame(103u8, b)
+}
+
+fn sftp_server_task(
+    take listener: Listener,
+    r: Random,
+    clock: Clock,
+    take cfg: SftpPeerCfg,
+) -> (Bytes, u64, u64) waits {
+    let mut l = take listener
+    let (sock, _) = result.unwrap(host.accept(mut l, Never))
+    let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
+    let mut cid = 0u32
+    let mut peer_win = 0u64
+    loop {
+        let pkt = result.unwrap(peer_recv(mut c, Never))
+        if pkt[0] == 90 {
+            let mut at = 1u64
+            let _ = result.unwrap(client.field(pkt, mut at))
+            cid = result.unwrap(client.word(pkt, mut at))
+            peer_win = int.widen(result.unwrap(client.word(pkt, mut at)))
+            let _ = result.unwrap(client.word(pkt, mut at))
+            result.unwrap(peer_send_open_ok(mut c, cid, 50u32, 2097152u32, 32768u32, Never))
+        } else if pkt[0] == 98 {
+            let mut at = 1u64
+            let _ = result.unwrap(client.word(pkt, mut at))
+            let req = result.unwrap(client.field(pkt, mut at))
+            let _ = result.unwrap(client.byte(pkt, mut at))
+            if req == b"subsystem" {
+                let name = result.unwrap(client.field(pkt, mut at))
+                assert(name == b"sftp")
+                result.unwrap(peer_send_success(mut c, cid, Never))
+                break
+            }
+        }
+    }
+    let mut file_data = clone(cfg.initial_file)
+    let mut sftp_rx: Bytes = list.new()
+    let mut sftp_at = 0u64
+    let mut rx_unacked = 0u64
+    let mut pending_reads: List[PendingSftpRead] = list.new()
+    let mut dir_listed = false
+    let mut posix_renames = 0u64
+    let mut plain_renames = 0u64
+    loop {
+        if list.len(pending_reads) > 0 && !peer_has_input(mut c, clock) {
+            let mut coalesced: Bytes = list.new()
+            while let Some(pr) = list.pop(mut pending_reads) {
+                list.append(mut coalesced, sftp_build_read_reply(file_data, pr, cfg.short_read_cap))
+            }
+            result
+                .unwrap(sftp_send_bytes(
+                mut c,
+                cid,
+                mut peer_win,
+                coalesced,
+                cfg.fragment_bytes,
+                Never,
+            ))
+        }
+        let Ok(pkt) = peer_recv(mut c, Never) else {
+            break
+        }
+        if pkt[0] == 93 {
+            let mut at = 1u64
+            let _ = result.unwrap(client.word(pkt, mut at))
+            peer_win += int.widen(result.unwrap(client.word(pkt, mut at)))
+            continue
+        }
+        if pkt[0] == 97 {
+            let _ = peer_send_close(mut c, cid, Never)
+            break
+        }
+        if pkt[0] != 94 {
+            continue
+        }
+        let mut at = 1u64
+        let _ = result.unwrap(client.word(pkt, mut at))
+        let chunk = result.unwrap(client.field(pkt, mut at))
+        list.append(mut sftp_rx, chunk)
+        rx_unacked += list.len(chunk)
+        if rx_unacked >= 1048576 {
+            result.unwrap(peer_send_window(mut c, cid, (int.narrow(rx_unacked) : u32), Never))
+            rx_unacked = 0
+        }
+        loop {
+            let held = list.len(sftp_rx) - sftp_at
+            if held < 4 {
+                break
+            }
+            let plen: u64 = int.widen((list.word_be(sftp_rx, sftp_at) : u32))
+            if held < 4 + plen {
+                break
+            }
+            let sp = clone(list.slice(sftp_rx, sftp_at + 4, sftp_at + 4 + plen))
+            sftp_at += 4 + plen
+            if sftp_at == list.len(sftp_rx) {
+                list.clear(mut sftp_rx)
+                sftp_at = 0
+            }
+            let tag = sp[0]
+            if tag == 1 {
+                let mut vb: Bytes = list.new()
+                list.put_word_be(mut vb, 3u32)
+                if cfg.advertise_posix_rename {
+                    ssh.put_string(mut vb, b"posix-rename@openssh.com")
+                    ssh.put_string(mut vb, b"1")
+                }
+                let frame = sftp_frame(2u8, vb)
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    frame,
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 3 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                let _ = result.unwrap(client.field(sp, mut i))
+                let pflags = result.unwrap(client.word(sp, mut i))
+                if (pflags & 0x10u32) != 0 {
+                    list.clear(mut file_data)
+                }
+                let mut hb: Bytes = list.new()
+                list.put_word_be(mut hb, id)
+                ssh.put_string(mut hb, b"fh-1")
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_frame(102u8, hb),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 4 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                let mut batch_out: Bytes = list.new()
+                while let Some(pr) = list.pop(mut pending_reads) {
+                    list.append(
+                        mut batch_out,
+                        sftp_build_read_reply(file_data, pr, cfg.short_read_cap),
+                    )
+                }
+                list.append(mut batch_out, sftp_status_pkt(id, 0u32, b"ok"))
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    batch_out,
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 5 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                let _ = result.unwrap(client.field(sp, mut i))
+                let offset: u64 = list.word_be(sp, i)
+                i += 8
+                let rlen: u64 = int.widen(result.unwrap(client.word(sp, mut i)))
+                if cfg.reverse_batch > 1 {
+                    list.push(mut pending_reads, PendingSftpRead(id, offset, len: rlen))
+                    if list.len(pending_reads) >= cfg.reverse_batch
+                        || offset >= list.len(file_data) {
+                        // Reply in REVERSED request-ID order, coalescing multiple SFTP frames together.
+                        let mut coalesced: Bytes = list.new()
+                        while let Some(pr) = list.pop(mut pending_reads) {
+                            list.append(
+                                mut coalesced,
+                                sftp_build_read_reply(file_data, pr, cfg.short_read_cap),
+                            )
+                        }
+                        result
+                            .unwrap(sftp_send_bytes(
+                            mut c,
+                            cid,
+                            mut peer_win,
+                            coalesced,
+                            cfg.fragment_bytes,
+                            Never,
+                        ))
+                    }
+                } else {
+                    let reply = sftp_build_read_reply(
+                        file_data,
+                        PendingSftpRead(id, offset, len: rlen),
+                        cfg.short_read_cap,
+                    )
+                    result
+                        .unwrap(sftp_send_bytes(
+                        mut c,
+                        cid,
+                        mut peer_win,
+                        reply,
+                        cfg.fragment_bytes,
+                        Never,
+                    ))
+                }
+            } else if tag == 6 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                let _ = result.unwrap(client.field(sp, mut i))
+                let offset: u64 = list.word_be(sp, i)
+                i += 8
+                let data = result.unwrap(client.field(sp, mut i))
+                let end_at = offset + list.len(data)
+                if end_at > list.len(file_data) {
+                    let grow = end_at - list.len(file_data)
+                    list.reserve(mut file_data, grow)
+                    for _ in 0u64 .. grow {
+                        list.push(mut file_data, 0u8)
+                    }
+                }
+                list.copy_from_slice(mut file_data, offset, data)
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_status_pkt(id, 0u32, b"ok"),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 7 || tag == 17 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                let mut ab: Bytes = list.new()
+                list.put_word_be(mut ab, id)
+                list.put_word_be(mut ab, 0x8000000fu32)
+                list.put_word_be(mut ab, list.len(file_data))
+                list.put_word_be(mut ab, 1000u32)
+                list.put_word_be(mut ab, 1000u32)
+                list.put_word_be(mut ab, 0o100644u32)
+                list.put_word_be(mut ab, 1700000001u32)
+                list.put_word_be(mut ab, 1700000002u32)
+                list.put_word_be(mut ab, 1u32)
+                ssh.put_string(mut ab, b"vendor@example")
+                ssh.put_string(mut ab, b"val")
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_frame(105u8, ab),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 11 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                dir_listed = false
+                let mut hb: Bytes = list.new()
+                list.put_word_be(mut hb, id)
+                ssh.put_string(mut hb, b"dh-1")
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_frame(102u8, hb),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 12 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                if !dir_listed {
+                    dir_listed = true
+                    let mut nb: Bytes = list.new()
+                    list.put_word_be(mut nb, id)
+                    list.put_word_be(mut nb, 2u32)
+                    ssh.put_string(mut nb, b"alpha.bin")
+                    ssh.put_string(mut nb, b"-rw-r--r-- 1 u g 10 alpha.bin")
+                    list.put_word_be(mut nb, 1u32)
+                    list.put_word_be(mut nb, 10u64)
+                    ssh.put_string(mut nb, b"beta.bin")
+                    ssh.put_string(mut nb, b"-rw-r--r-- 1 u g 20 beta.bin")
+                    list.put_word_be(mut nb, 1u32)
+                    list.put_word_be(mut nb, 20u64)
+                    result
+                        .unwrap(sftp_send_bytes(
+                        mut c,
+                        cid,
+                        mut peer_win,
+                        sftp_frame(104u8, nb),
+                        cfg.fragment_bytes,
+                        Never,
+                    ))
+                } else {
+                    result
+                        .unwrap(sftp_send_bytes(
+                        mut c,
+                        cid,
+                        mut peer_win,
+                        sftp_status_pkt(id, 1u32, b"eof"),
+                        cfg.fragment_bytes,
+                        Never,
+                    ))
+                }
+            } else if tag == 13 || tag == 14 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_status_pkt(id, 0u32, b"ok"),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 18 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                plain_renames += 1
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_status_pkt(id, 0u32, b"ok"),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            } else if tag == 200 {
+                let mut i = 1u64
+                let id = result.unwrap(client.word(sp, mut i))
+                let ext = result.unwrap(client.field(sp, mut i))
+                assert(ext == b"posix-rename@openssh.com")
+                posix_renames += 1
+                result
+                    .unwrap(sftp_send_bytes(
+                    mut c,
+                    cid,
+                    mut peer_win,
+                    sftp_status_pkt(id, 0u32, b"ok"),
+                    cfg.fragment_bytes,
+                    Never,
+                ))
+            }
+        }
+    }
+    (take file_data, posix_renames, plain_renames)
+}
+
+// --- Test 2: Mid-stream rekey (64 KiB threshold) under 2 MiB pipelined SFTP put + get ---
+
+@test
+fn test2_mid_stream_rekey_under_pipelined_sftp(tasks: Tasks) -> Result[(), ()] waits {
+    let (world, clock) = std.sim.world.new(21, 0, 0)
+    let (network, port) = provide.net(bytes 1048576)
+    let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+    let net_srv = task.spawn(tasks, bytes 2097152, tasks, network, clock, take port, serve_sim_net)
+    let (dir, fs_srv) = std.sim.fs.mount(tasks, clock, std.sim.fs.new(), 4194304, bytes 16777216)
+    let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+    let cfg = SftpPeerCfg(
+        advertise_posix_rename: true,
+        short_read_cap: 0,
+        reverse_batch: 1,
+        fragment_bytes: 0,
+        initial_file: list.new(),
+    )
+    let peer = task.spawn(
+        tasks,
+        bytes 16777216,
+        take listener,
+        provide.random(22),
+        clock,
+        take cfg,
+        sftp_server_task,
+    )
+    let payload = pattern_bytes(2097152, 0x5d)
+    let mut src_w = result.unwrap(std.file.open(dir, "upload.bin", Write))
+    result.unwrap(std.file.write_all(mut src_w, payload))
+    result.unwrap(std.file.close(take src_w))
+    let mut src = result.unwrap(std.file.open(dir, "upload.bin", Read))
+    let mut dst = result.unwrap(std.file.open(dir, "download.bin", Write))
+    let mut m = connect_client_mux(network, addr, provide.random(23), clock, Never)
+    mux.set_rekey_bytes(mut m, 65536)
+    let mut sf = result.unwrap(sftp.open_client(mut m, Never))
+    let uploaded = result
+        .unwrap(sftp.put_pipelined(mut sf, mut m, mut src, "/blob.bin", 16u32, 32768u32, Never))
+    assert(uploaded == 2097152)
+    let rekeys_after_put = mux.rekey_count(m)
+    assert(rekeys_after_put >= 20)
+    let downloaded = result
+        .unwrap(sftp.get_pipelined(mut sf, mut m, "/blob.bin", 16u32, 32768u32, mut dst, Never))
+    assert(downloaded == 2097152)
+    assert(mux.rekey_count(m) >= rekeys_after_put + 3)
+    result.unwrap(sftp.close(take sf, mut m, Never))
+    result.unwrap(mux.close(take m, Never))
+    result.unwrap(std.file.close(take src))
+    result.unwrap(std.file.close(take dst))
+    let mut downloaded_bytes: Bytes = list.new()
+    result.unwrap(std.file.read_bounded(dir, mut downloaded_bytes, "download.bin", 2097152))
+    assert(downloaded_bytes == payload)
+    let (server_file, _, _) = result.unwrap(task.join(take peer))
+    assert(server_file == payload)
+    let _ = result.unwrap(task.join(take fs_srv))
+    result.unwrap(task.join(take net_srv))
+    result.unwrap(task.join(take driver))
+    Ok(())
+}
+
+// --- Test 3: Out-of-order & 11 KiB short-read SFTP server + fragmentation ---
+
+@test
+fn test3_out_of_order_short_read_and_fragmented_sftp(tasks: Tasks) -> Result[(), ()] waits {
+    let (world, clock) = std.sim.world.new(31, 0, 0)
+    let (network, port) = provide.net(bytes 1048576)
+    let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+    let net_srv = task.spawn(tasks, bytes 8388608, tasks, network, clock, take port, serve_sim_net)
+    let (dir, fs_srv) = std.sim.fs.mount(tasks, clock, std.sim.fs.new(), 1048576, bytes 8388608)
+    let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+    // 200,003 bytes: not a multiple of 32 KiB or 11 KiB.
+    let expected = pattern_bytes(200003, 0xa9)
+    let cfg = SftpPeerCfg(
+        advertise_posix_rename: true,
+        short_read_cap: 11264,
+        reverse_batch: 4,
+        fragment_bytes: 37,
+        initial_file: clone(expected),
+    )
+    let peer = task.spawn(
+        tasks,
+        bytes 8388608,
+        take listener,
+        provide.random(32),
+        clock,
+        take cfg,
+        sftp_server_task,
+    )
+    let mut dst = result.unwrap(std.file.open(dir, "out.bin", Write))
+    let mut m = connect_client_mux(network, addr, provide.random(33), clock, Never)
+    let mut sf = result.unwrap(sftp.open_client(mut m, Never))
+    let got = result
+        .unwrap(sftp.get_pipelined(mut sf, mut m, "/short.bin", 8u32, 32768u32, mut dst, Never))
+    assert(got == 200003)
+    result.unwrap(sftp.close(take sf, mut m, Never))
+    result.unwrap(mux.close(take m, Never))
+    result.unwrap(std.file.close(take dst))
+    let mut reconstructed: Bytes = list.new()
+    result.unwrap(std.file.read_bounded(dir, mut reconstructed, "out.bin", 200003))
+    assert(reconstructed == expected)
+    let _ = result.unwrap(task.join(take peer))
+    let _ = result.unwrap(task.join(take fs_srv))
+    result.unwrap(task.join(take net_srv))
+    result.unwrap(task.join(take driver))
+    Ok(())
+}
+
+// --- Test 4: Channel ID reuse / late-packet guard & close symmetry ---
+
+fn late_packet_server(take listener: Listener, r: Random) -> u64 waits {
+    let mut l = take listener
+    let (sock, _) = result.unwrap(host.accept(mut l, Never))
+    let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
+    // Open ch0
+    let p0 = result.unwrap(peer_recv(mut c, Never))
+    assert(p0[0] == 90)
+    let mut at = 1u64
+    let _ = result.unwrap(client.field(p0, mut at))
+    let ch0 = result.unwrap(client.word(p0, mut at))
+    assert(ch0 == 0)
+    result.unwrap(peer_send_open_ok(mut c, ch0, 10u32, 65536u32, 32768u32, Never))
+    let exec0 = result.unwrap(peer_recv(mut c, Never))
+    assert(exec0[0] == 98)
+    result.unwrap(peer_send_success(mut c, ch0, Never))
+    // Client closes ch0; we receive CLOSE(10) and delay our own CLOSE(0) until after ch1 opens.
+    let cl0 = result.unwrap(peer_recv(mut c, Never))
+    assert(cl0[0] == 97)
+    let mut ch0_closes = 1u64
+    // Open ch1 immediately while ch0 is still half-closed.
+    let p1 = result.unwrap(peer_recv(mut c, Never))
+    assert(p1[0] == 90)
+    at = 1
+    let _ = result.unwrap(client.field(p1, mut at))
+    let ch1 = result.unwrap(client.word(p1, mut at))
+    assert(ch1 != ch0)
+    result.unwrap(peer_send_open_ok(mut c, ch1, 11u32, 65536u32, 32768u32, Never))
+    let exec1 = result.unwrap(peer_recv(mut c, Never))
+    assert(exec1[0] == 98)
+    result.unwrap(peer_send_success(mut c, ch1, Never))
+    // Inject delayed CHANNEL_DATA addressed to old ch0 BEFORE peer CLOSE(0).
+    result.unwrap(peer_send_data(mut c, ch0, b"STALE-BEFORE-CLOSE", Never))
+    // Complete close handshake for ch0.
+    result.unwrap(peer_send_close(mut c, ch0, Never))
+    // Inject another delayed CHANNEL_DATA addressed to old ch0 AFTER peer CLOSE(0).
+    result.unwrap(peer_send_data(mut c, ch0, b"STALE-AFTER-CLOSE", Never))
+    // Now deliver real data and close on ch1.
+    result.unwrap(peer_send_data(mut c, ch1, b"CLEAN-CH1-PAYLOAD", Never))
+    result.unwrap(peer_send_eof(mut c, ch1, Never))
+    result.unwrap(peer_send_exit_status(mut c, ch1, 0u32, Never))
+    result.unwrap(peer_send_close(mut c, ch1, Never))
+    loop {
+        let Ok(pkt) = peer_recv(mut c, Never) else {
+            break
+        }
+        if pkt[0] == 97 {
+            let mut i = 1u64
+            let sid = result.unwrap(client.word(pkt, mut i))
+            if sid == 10 {
+                ch0_closes += 1
+            }
+        }
+    }
+    ch0_closes
+}
+
+@test
+fn test4_channel_id_reuse_and_late_packet_guard(tasks: Tasks) -> Result[(), ()] waits {
+    let (world, clock) = std.sim.world.new(41, 0, 0)
+    let (network, port) = provide.net(bytes 1048576)
+    let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+    let net_srv = task.spawn(tasks, bytes 4194304, tasks, network, clock, take port, serve_sim_net)
+    let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+    let peer = task.spawn(
+        tasks,
+        bytes 4194304,
+        take listener,
+        provide.random(42),
+        late_packet_server,
+    )
+    let mut m = connect_client_mux(network, addr, provide.random(43), clock, Never)
+    let ch0 = result.unwrap(mux.open_exec(mut m, "first", [], Never))
+    assert(ch0 == 0)
+    result.unwrap(mux.close_channel(mut m, ch0, Never))
+    // Idempotent second close must not emit a duplicate SSH_MSG_CHANNEL_CLOSE.
+    result.unwrap(mux.close_channel(mut m, ch0, Never))
+    let ch1 = result.unwrap(mux.open_exec(mut m, "second", [], Never))
+    assert(ch1 == 1)
+    let mut ch1_data: Bytes = list.new()
+    let mut ch1_exit: mux.Exit = Missing
+    let mut ch1_closed = false
+    while !ch1_closed {
+        let ev = result.unwrap(mux.poll(mut m, Never))
+        match take ev {
+            Data(id, chunk) => {
+                assert(id == ch1)
+                list.append(mut ch1_data, chunk)
+            },
+            Exit(id, ex) => {
+                assert(id == ch1)
+                ch1_exit = take ex
+            },
+            Closed(id) => {
+                assert(id == ch1)
+                ch1_closed = true
+            },
+            Eof(id) => {
+                assert(id == ch1)
+            },
+            Writable(_) | ExtendedStderr(_, _) => {},
+        }
+    }
+    assert(ch1_data == b"CLEAN-CH1-PAYLOAD" && ch1_exit == Status(0))
+    result.unwrap(mux.close(take m, Never))
+    let ch0_close_count = result.unwrap(task.join(take peer))
+    assert(ch0_close_count == 1)
+    result.unwrap(task.join(take net_srv))
+    result.unwrap(task.join(take driver))
+    Ok(())
+}
+
+// --- Test 5: direct-tcpip round-trip & refused connect (no channel leak, Mux stays usable) ---
+
+fn direct_tcpip_server(take listener: Listener, r: Random) waits {
+    let mut l = take listener
+    let (sock, _) = result.unwrap(host.accept(mut l, Never))
+    let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
+    let mut open_client_id = 0u32
+    let mut next_peer_id = 200u32
+    loop {
+        let Ok(pkt) = peer_recv(mut c, Never) else {
+            break
+        }
+        if pkt[0] == 90 {
+            let mut at = 1u64
+            let kind = result.unwrap(client.field(pkt, mut at))
+            assert(kind == b"direct-tcpip")
+            let cid = result.unwrap(client.word(pkt, mut at))
+            let _ = result.unwrap(client.word(pkt, mut at))
+            let _ = result.unwrap(client.word(pkt, mut at))
+            let host_b = result.unwrap(client.field(pkt, mut at))
+            let port = result.unwrap(client.word(pkt, mut at))
+            let orig_host = result.unwrap(client.field(pkt, mut at))
+            let orig_port = result.unwrap(client.word(pkt, mut at))
+            result.unwrap(client.end(pkt, at))
+            assert(host_b == b"127.0.0.1" && orig_host == b"127.0.0.1" && orig_port == 54321u32)
+            if port == 8080u32 {
+                open_client_id = cid
+                result
+                    .unwrap(peer_send_open_ok(mut c, cid, next_peer_id, 65536u32, 32768u32, Never))
+                next_peer_id += 1
+            } else {
+                // Closed port: refuse with SSH_OPEN_CONNECT_FAILED (2)
+                result.unwrap(peer_send_open_fail(mut c, cid, 2u32, Never))
+            }
+        } else if pkt[0] == 94 {
+            let mut at = 1u64
+            let _ = result.unwrap(client.word(pkt, mut at))
+            let payload = result.unwrap(client.field(pkt, mut at))
+            result.unwrap(peer_send_data(mut c, open_client_id, payload, Never))
+        } else if pkt[0] == 96 {
+            result.unwrap(peer_send_eof(mut c, open_client_id, Never))
+            result.unwrap(peer_send_close(mut c, open_client_id, Never))
+        }
+    }
+}
+
+@test
+fn test5_direct_tcpip_roundtrip_and_refused_connect(tasks: Tasks) -> Result[(), ()] waits {
+    let (world, clock) = std.sim.world.new(51, 0, 0)
+    let (network, port) = provide.net(bytes 1048576)
+    let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+    let net_srv = task.spawn(tasks, bytes 4194304, tasks, network, clock, take port, serve_sim_net)
+    let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+    let peer = task.spawn(
+        tasks,
+        bytes 4194304,
+        take listener,
+        provide.random(52),
+        direct_tcpip_server,
+    )
+    let mut m = connect_client_mux(network, addr, provide.random(53), clock, Never)
+    // Closed port must return Error(Refused) without killing Mux or leaking channel.
+    let refused = mux.open_direct_tcpip(mut m, "127.0.0.1", 9999u16, "127.0.0.1", 54321u16, Never)
+    assert(refused == Error(Refused))
+    // Mux must still work cleanly for a subsequent direct-tcpip echo channel.
+    let ch = result
+        .unwrap(mux.open_direct_tcpip(mut m, "127.0.0.1", 8080u16, "127.0.0.1", 54321u16, Never))
+    let msg = b"hello direct-tcpip tunnel!"
+    assert(result.unwrap(mux.write(mut m, ch, msg, Never)) == list.len(msg))
+    result.unwrap(mux.send_eof(mut m, ch, Never))
+    let mut echoed: Bytes = list.new()
+    let mut closed = false
+    while !closed {
+        let ev = result.unwrap(mux.poll(mut m, Never))
+        match take ev {
+            Data(id, b) => {
+                assert(id == ch)
+                list.append(mut echoed, b)
+            },
+            Closed(id) => {
+                assert(id == ch)
+                closed = true
+            },
+            Eof(id) => {
+                assert(id == ch)
+            },
+            Writable(_) | Exit(_, _) | ExtendedStderr(_, _) => {},
+        }
+    }
+    assert(echoed == msg)
+    result.unwrap(mux.close(take m, Never))
+    result.unwrap(task.join(take peer))
+    result.unwrap(task.join(take net_srv))
+    result.unwrap(task.join(take driver))
+    Ok(())
+}
+
+// --- Test 6: SFTP metadata, readdir, read_at/write_at, and posix-rename capability guard ---
+
+@test
+fn test6_sftp_ops_and_posix_rename_capability(tasks: Tasks) -> Result[(), ()] waits {
+    for advertise_posix in [true, false] {
+        let (world, clock) = std.sim.world.new(61, 0, 0)
+        let (network, port) = provide.net(bytes 1048576)
+        let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+        let net_srv = task.spawn(
+            tasks,
+            bytes 4194304,
+            tasks,
+            network,
+            clock,
+            take port,
+            serve_sim_net,
+        )
+        let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+        let cfg = SftpPeerCfg(
+            advertise_posix_rename: advertise_posix,
+            short_read_cap: 0,
+            reverse_batch: 1,
+            fragment_bytes: 0,
+            initial_file: clone(b"initial-data"),
+        )
+        let peer = task.spawn(
+            tasks,
+            bytes 4194304,
+            take listener,
+            provide.random(62),
+            clock,
+            take cfg,
+            sftp_server_task,
+        )
+        let mut m = connect_client_mux(network, addr, provide.random(63), clock, Never)
+        let mut sf = result.unwrap(sftp.open_client(mut m, Never))
+        assert(sftp.has_posix_rename(sf) == advertise_posix)
+        let st = result.unwrap(sftp.stat(mut sf, mut m, "/a", Never))
+        assert(
+            st.size == Some(12u64)
+                && st.uid == Some(1000u32)
+                && st.gid == Some(1000u32)
+                && st.mode == Some(0o100644u32)
+                && st.atime == Some(1700000001u32)
+                && st.mtime == Some(1700000002u32),
+        )
+        let lst = result.unwrap(sftp.lstat(mut sf, mut m, "/a", Never))
+        assert(lst == st)
+        let entries = result.unwrap(sftp.readdir(mut sf, mut m, "/", Never))
+        assert(
+            list.len(entries) == 2
+                && entries[0].name == "alpha.bin"
+                && entries[0].attrs.size == Some(10u64)
+                && entries[1].name == "beta.bin"
+                && entries[1].attrs.size == Some(20u64),
+        )
+        let h = result
+            .unwrap(sftp.open(mut sf, mut m, "/f", [Read, Write], sftp.empty_attrs(), Never))
+        result.unwrap(sftp.write_at(mut sf, mut m, h, 8, b"XYZ!", Never))
+        let mut rd: Bytes = list.new()
+        let got = result.unwrap(sftp.read_at(mut sf, mut m, h, 0, 64u32, mut rd, Never))
+        assert(got == 12 && rd == b"initial-XYZ!")
+        assert(result.unwrap(sftp.read_at(mut sf, mut m, h, 100, 64u32, mut rd, Never)) == 0)
+        result.unwrap(sftp.close_handle(mut sf, mut m, take h, Never))
+        result.unwrap(sftp.mkdir(mut sf, mut m, "/sub", sftp.empty_attrs(), Never))
+        result.unwrap(sftp.remove(mut sf, mut m, "/old", Never))
+        // Non-replace rename uses plain SSH_FXP_RENAME.
+        result.unwrap(sftp.rename(mut sf, mut m, "/a", "/b", false, Never))
+        // Replace rename uses posix-rename@openssh.com iff advertised; never falls back.
+        let rep = sftp.rename(mut sf, mut m, "/a", "/b", true, Never)
+        if advertise_posix {
+            assert(rep == Ok(()))
+        } else {
+            assert(
+                match rep {
+                    Error(Status(8u32, _)) => true,
+                    Ok(_) | Error(Ssh(_) | Status(_, _) | Protocol(_) | TooLarge | Cancelled) => {
+                        false
+                    },
+                },
+            )
+        }
+        result.unwrap(sftp.close(take sf, mut m, Never))
+        result.unwrap(mux.close(take m, Never))
+        let (_, posix_count, plain_count) = result.unwrap(task.join(take peer))
+        assert(plain_count == 1)
+        if advertise_posix {
+            assert(posix_count == 1)
+        } else {
+            assert(posix_count == 0)
+        }
+        result.unwrap(task.join(take net_srv))
+        result.unwrap(task.join(take driver))
+    }
+    Ok(())
+}
+
+// --- Test 7: SFTP alongside concurrent exec channel + oversized SFTP packet cap ---
+
+fn mixed_mux_server(take listener: Listener, r: Random) waits {
+    let mut l = take listener
+    let (sock, _) = result.unwrap(host.accept(mut l, Never))
+    let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
+    let mut exec_cid = 0u32
+    let mut sftp_cid = 0u32
+    let mut sftp_rx: Bytes = list.new()
+    let mut sftp_at = 0u64
+    let mut next_sid = 300u32
+    let mut exec_sid = 0u32
+    let mut sftp_sid = 0u32
+    loop {
+        let Ok(pkt) = peer_recv(mut c, Never) else {
+            break
+        }
+        if pkt[0] == 90 {
+            let mut at = 1u64
+            let _ = result.unwrap(client.field(pkt, mut at))
+            let cid = result.unwrap(client.word(pkt, mut at))
+            let _ = result.unwrap(client.word(pkt, mut at))
+            let _ = result.unwrap(client.word(pkt, mut at))
+            let sid = next_sid
+            next_sid += 1
+            if exec_sid == 0 {
+                exec_sid = sid
+                exec_cid = cid
+            } else {
+                sftp_sid = sid
+                sftp_cid = cid
+            }
+            result.unwrap(peer_send_open_ok(mut c, cid, sid, 65536u32, 32768u32, Never))
+        } else if pkt[0] == 98 {
+            let mut at = 1u64
+            let sid = result.unwrap(client.word(pkt, mut at))
+            let req = result.unwrap(client.field(pkt, mut at))
+            let _ = result.unwrap(client.byte(pkt, mut at))
+            if req == b"exec" {
+                result.unwrap(peer_send_success(mut c, exec_cid, Never))
+            } else if req == b"subsystem" {
+                result.unwrap(peer_send_success(mut c, sftp_cid, Never))
+            }
+        } else if pkt[0] == 94 {
+            let mut at = 1u64
+            let sid = result.unwrap(client.word(pkt, mut at))
+            let chunk = result.unwrap(client.field(pkt, mut at))
+            if sid == sftp_sid {
+                list.append(mut sftp_rx, chunk)
+                loop {
+                    let held = list.len(sftp_rx) - sftp_at
+                    if held < 4 {
+                        break
+                    }
+                    let plen: u64 = int.widen((list.word_be(sftp_rx, sftp_at) : u32))
+                    if held < 4 + plen {
+                        break
+                    }
+                    let sp = clone(list.slice(sftp_rx, sftp_at + 4, sftp_at + 4 + plen))
+                    sftp_at += 4 + plen
+                    if sp[0] == 1 {
+                        // Interleave exec stdout + stderr BEFORE replying to SFTP INIT!
+                        result.unwrap(peer_send_data(mut c, exec_cid, b"exec-out-1", Never))
+                        let mut ext: Bytes = list.new()
+                        list.push(mut ext, 95u8)
+                        list.put_word_be(mut ext, exec_cid)
+                        list.put_word_be(mut ext, 1u32)
+                        ssh.put_string(mut ext, b"exec-err-1")
+                        result.unwrap(peer_send(mut c, ext, Never))
+                        let mut vb: Bytes = list.new()
+                        list.put_word_be(mut vb, 3u32)
+                        result.unwrap(peer_send_data(mut c, sftp_cid, sftp_frame(2u8, vb), Never))
+                    } else if sp[0] == 17 {
+                        // Interleave more exec output + EOF/exit/close, then send an oversized SFTP frame header.
+                        result.unwrap(peer_send_data(mut c, exec_cid, b"exec-out-2", Never))
+                        result.unwrap(peer_send_eof(mut c, exec_cid, Never))
+                        result.unwrap(peer_send_exit_status(mut c, exec_cid, 7u32, Never))
+                        result.unwrap(peer_send_close(mut c, exec_cid, Never))
+                        let mut huge: Bytes = list.new()
+                        list.put_word_be(mut huge, 500000u32)
+                        list.push(mut huge, 105u8)
+                        result.unwrap(peer_send_data(mut c, sftp_cid, huge, Never))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@test
+fn test7_sftp_alongside_exec_and_packet_limit(tasks: Tasks) -> Result[(), ()] waits {
+    let (world, clock) = std.sim.world.new(71, 0, 0)
+    let (network, port) = provide.net(bytes 1048576)
+    let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
+    let net_srv = task.spawn(tasks, bytes 4194304, tasks, network, clock, take port, serve_sim_net)
+    let (listener, addr) = result.unwrap(host.listen(network, std.net.localhost(0), 4))
+    let peer = task.spawn(tasks, bytes 4194304, take listener, provide.random(72), mixed_mux_server)
+    let mut m = connect_client_mux(network, addr, provide.random(73), clock, Never)
+    let ch_exec = result.unwrap(mux.open_exec(mut m, "bg-job", [("K", "V")], Never))
+    let mut sf = result.unwrap(sftp.open_client(mut m, Never))
+    // Oversized SFTP reply must be rejected with TooLarge while exec's interleaved events stay intact.
+    assert(sftp.stat(mut sf, mut m, "/oversized", Never) == Error(TooLarge))
+    result.unwrap(sftp.close(take sf, mut m, Never))
+    let mut out: Bytes = list.new()
+    let mut err: Bytes = list.new()
+    let mut exit_code: mux.Exit = Missing
+    let mut closed = false
+    while !closed {
+        let ev = result.unwrap(mux.poll(mut m, Never))
+        match take ev {
+            Data(id, b) => {
+                assert(id == ch_exec)
+                list.append(mut out, b)
+            },
+            ExtendedStderr(id, b) => {
+                assert(id == ch_exec)
+                list.append(mut err, b)
+            },
+            Exit(id, ex) => {
+                assert(id == ch_exec)
+                exit_code = take ex
+            },
+            Closed(id) => {
+                assert(id == ch_exec)
+                closed = true
+            },
+            Eof(id) => {
+                assert(id == ch_exec)
+            },
+            Writable(_) => {},
+        }
+    }
+    assert(out == b"exec-out-1exec-out-2" && err == b"exec-err-1" && exit_code == Status(7))
+    result.unwrap(mux.close(take m, Never))
+    result.unwrap(task.join(take peer))
+    result.unwrap(task.join(take net_srv))
+    result.unwrap(task.join(take driver))
+    Ok(())
+}

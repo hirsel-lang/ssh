@@ -283,15 +283,33 @@ keys. RFC 8308 server-sig-algs limits the choice when present. Name lists
 are bounded to 16384 bytes and extension lists to 256 entries. The client
 verifies the selected identity's signature before sending it.
 
-`execute` consumes the authenticated session for one RFC 4254 session channel
-and one nonempty exec string up to 32768 bytes. The local window is 2 MiB,
-replenished at half capacity. Stdout and stderr share it. A write accepts the
-smallest of remaining credit, peer packet limit, 32768 bytes and input length.
-`receive` reports data, writable credit, peer EOF and finally `Finished`
-with `Status`, `Signal` or `Missing`. EOF affects only its own direction.
-Keepalive requests receive the standard failure reply when requested.
-Unsupported incoming channels are refused. Normal completion acknowledges
-channel close and sends disconnect. `close` abandons the command early.
+`mux.from_session` consumes the authenticated `client.Session` into a
+multiplexed RFC 4254 `Mux` supporting concurrent `open_exec`,
+`open_subsystem`, and `open_direct_tcpip` channels. Each channel has a 2 MiB
+local window replenished only when the caller drains queued events past half
+capacity, keeping per-channel buffering bounded. `mux.write` accepts at most
+the smallest of remaining peer credit, peer packet limit, 32768 bytes and input
+length, returning `Ok(0)` immediately on zero credit instead of blocking on
+`WINDOW_ADJUST`. `mux.poll` delivers `Data`, `ExtendedStderr`, `Writable`,
+`Eof`, `Exit` (`Status`, `Signal`, or `Missing`) and `Closed` in round-robin
+order across channels. `open_exec` accepts a nonempty command up to 32768 bytes
+and RFC 4254 section 6.4 environment requests (names 1–256 bytes without NUL or
+equals; values up to 32768 bytes without NUL). Keepalive and unknown channel
+requests receive `CHANNEL_FAILURE` when `want_reply` is set, and incoming
+`CHANNEL_OPEN` requests are refused. `SSH_MSG_CHANNEL_CLOSE` is sent once per
+channel and local channel IDs are allocated monotonically without aliasing
+pending-close channels. `mux.close` closes open channels and sends disconnect
+reason 11.
+
+`ssh.sftp` runs SFTP v3 (`draft-ietf-secsh-filexfer-02`) over an `"sftp"`
+subsystem channel on `Mux`. Packets are framed with a 256 KiB + 4 KiB maximum
+size and reassembled across arbitrary `SSH_MSG_CHANNEL_DATA` boundaries.
+`get_pipelined` and `put_pipelined` track bounded in-flight request tables by
+request ID, tolerate out-of-order responses and short reads (re-issuing
+uncovered byte ranges below EOF), and survive mid-transfer transport rekeys.
+`rename(..., replace: true)` uses `posix-rename@openssh.com` only when
+advertised in `SSH_FXP_VERSION` and returns `Status(8, ...)` otherwise without
+falling back to remove-then-rename.
 
 An unknown peer stops key exchange with Unpinned(fingerprint) containing
 the OpenSSH SHA256 fingerprint of the presented public blob. This is
@@ -304,8 +322,6 @@ and seed-derived public key, clears the input and decode buffers, and
 returns only a protected Ed25519 signing designation. Use an agent for
 passphrase-protected keys.
 
-The execute_with_env variant sends RFC 4254 section 6.4 requests without
-asking for replies. Servers may ignore them. Names are 1 to 256 bytes without
-NUL or equals. Values are up to 32768 bytes without NUL.
-
-The handshake operation completes host verification before the caller loads\na client identity. Only login consumes this handshake and returns a session\ncapable of opening a channel. Connect performs both operations in order.\n
+The handshake operation completes host verification before the caller loads
+a client identity. Only login consumes this handshake and returns a session
+capable of opening a `Mux`. Connect performs both operations in order.\n

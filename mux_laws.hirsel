@@ -1,0 +1,24 @@
+fn hex_bytes(s: String) -> Bytes {
+    result.unwrap(std.hex.decode_string(s))
+}
+
+@test
+fn mux_credit_overflow_and_environment() -> Result[(), ()] {
+    let mut credit = 4294967294u64
+    let mut i = 0u64
+    assert(add_credit(mut credit, hex_bytes("00000002"), mut i) == Error(Window))
+    assert(credit == 4294967294)
+    i = 0
+    assert(add_credit(mut credit, hex_bytes("00000001"), mut i) == Ok(()))
+    assert(credit == 4294967295)
+    assert(
+        environment(2, "GIT_PROTOCOL", "version=2")
+            == Ok(hex_bytes(
+                "620000000200000003656e76000000000c4749545f50524f544f434f4c0000000976657273696f6e3d32",
+            )),
+    )
+    assert(environment(2, "A=B", "") == Error(Protocol))
+    assert(environment(2, "A", "B\0C") == Error(Protocol))
+    assert(environment(2, "", "v") == Error(Protocol))
+    Ok(())
+}

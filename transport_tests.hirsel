@@ -207,8 +207,10 @@ fn sent_packets_match_reference() -> Result[(), ()] {
             let size: u32 = list.word_be(clear, 0)
             let mut nonce = hex_bytes("a0a1a2a3")
             list.put_word_be(mut nonce, counter)
-            let opened = result
-                .unwrap(std.tls_aead.aes_gcm_open(
+            let mut opened: Bytes = list.with_capacity(list.len(packet))
+            result
+                .unwrap(std.tls_aead.aes_gcm_open_to(
+                mut opened,
                 key,
                 nonce,
                 clear,
@@ -348,10 +350,6 @@ fn initial_negotiation() -> Result[(), ()] {
                 ) => false
         },
     )
-    let mut credit = 4294967294u64
-    let mut i = 0u64
-    assert(add_credit(mut credit, hex_bytes("00000002"), mut i) == Error(Window))
-    assert(credit == 4294967294)
     Ok(())
 }
 
@@ -461,18 +459,5 @@ fn openssh_identity() -> Result[(), ()] {
             )
         }
     }
-    Ok(())
-}
-
-@test
-fn channel_environment() -> Result[(), ()] {
-    assert(
-        environment(2, "GIT_PROTOCOL", "version=2")
-            == Ok(hex_bytes(
-                "620000000200000003656e76000000000c4749545f50524f544f434f4c0000000976657273696f6e3d32",
-            )),
-    )
-    assert(environment(2, "A=B", "") == Error(Protocol))
-    assert(environment(2, "A", "B\0C") == Error(Protocol))
     Ok(())
 }

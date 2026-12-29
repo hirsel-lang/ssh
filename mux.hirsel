@@ -1,0 +1,851 @@
+//! Multiplexed RFC 4254 SSH channels over one authenticated session.
+
+const WINDOW: u64 = 2097152
+
+const PACKET: u64 = 32768
+
+const MAX_CHANNELS: u64 = 1024
+
+const MAX_QUEUED_EVENTS: u64 = 4096
+
+pub type ChannelId = u32
+
+pub type Exit: key + send = Status(u32) | Signal(Bytes, bool) | Missing
+
+pub type ChannelEvent: key + send =
+    Data(ChannelId, Bytes)
+    | ExtendedStderr(ChannelId, Bytes)
+    | Writable(ChannelId)
+    | Eof(ChannelId)
+    | Exit(ChannelId, Exit)
+    | Closed(ChannelId)
+
+type Channel {
+    id: ChannelId,
+    peer: u32,
+    credit: u64,
+    packet: u64,
+    rx_remaining: u64,
+    rx_unacked: u64,
+    local_eof: bool,
+    peer_eof: bool,
+    local_close: bool,
+    peer_close: bool,
+    exit: Exit,
+    pending_writable: bool,
+    events: List[Option[ChannelEvent]],
+    event_head: u64,
+    queued_count: u64
+}
+
+pub opaque type Mux {
+    t: client.Transport,
+    channels: List[Channel],
+    next_id: ChannelId,
+    poll_cursor: u64,
+    closed: bool
+}
+
+pub fn from_session(take session: client.Session) -> Mux {
+    Mux(
+        t: client.take_transport(take session),
+        channels: list.new(),
+        next_id: 0u32,
+        poll_cursor: 0,
+        closed: false,
+    )
+}
+
+pkg fn set_rekey_bytes(mut m: Mux, limit: u64) {
+    client.set_rekey_bytes(mut m.t, limit)
+}
+
+pkg fn rekey_count(m: Mux) -> u64 {
+    client.rekey_count(m.t)
+}
+
+fn addressed(tag: u8, peer: u32) -> Bytes {
+    let mut b = client.message(tag)
+    list.put_word_be(mut b, peer)
+    b
+}
+
+fn find_channel(channels: List[Channel], id: ChannelId) -> Option[u64] noalloc {
+    let n = list.len(channels)
+    let mut i = 0u64
+    while i < n {
+        if channels[i].id == id {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+fn alloc_id(mut m: Mux) -> Result[ChannelId, client.Failure] {
+    if list.len(m.channels) >= MAX_CHANNELS {
+        return Error(Limit)
+    }
+    let mut candidate = m.next_id
+    let mut tries = 0u64
+    while tries <= MAX_CHANNELS {
+        if option.is_none(find_channel(m.channels, candidate)) {
+            m.next_id = int.wrapping_add(candidate, 1u32)
+            return Ok(candidate)
+        }
+        candidate = int.wrapping_add(candidate, 1u32)
+        tries += 1
+    }
+    Error(Limit)
+}
+
+fn remove_channel(mut m: Mux, idx: u64) {
+    let last = list.len(m.channels) - 1
+    if idx != last {
+        let tail = option.unwrap(list.pop(mut m.channels))
+        m.channels[idx] = take tail
+    } else {
+        let _ = list.pop(mut m.channels)
+    }
+    if list.len(m.channels) == 0 {
+        m.poll_cursor = 0
+    } else if m.poll_cursor >= list.len(m.channels) {
+        m.poll_cursor = 0
+    }
+}
+
+fn add_credit(mut credit: u64, b: Bytes, mut i: u64) -> Result[(), client.Failure] {
+    let n: u64 = int.widen(client.word(b, mut i)?)
+    client.end(b, i)?
+    if credit + n > 4294967295 {
+        return Error(Window)
+    }
+    credit += n
+    Ok(())
+}
+
+fn environment(peer: u32, name: String, value: String) -> Result[Bytes, client.Failure] {
+    if string.is_empty(name)
+        || string.byte_len(name) > 256
+        || string.byte_len(value) > 32768
+        || string.contains(name, "=")
+        || string.contains(name, "\0")
+        || string.contains(value, "\0") {
+        return Error(Protocol)
+    }
+    let mut b = addressed(98, peer)
+    ssh.put_string(mut b, b"env")
+    list.push(mut b, 0u8)
+    ssh.put_string(mut b, string.as_bytes(name))
+    ssh.put_string(mut b, string.as_bytes(value))
+    Ok(take b)
+}
+
+fn push_event(mut ch: Channel, take event: ChannelEvent) -> Result[(), client.Failure] {
+    let n = list.len(ch.events)
+    if ch.queued_count > 0 && n > ch.event_head {
+        let last = n - 1
+        match view event {
+            Data(_, incoming) => {
+                if let Some(Data(_, mut prev)) = ch.events[last] {
+                    if list.len(prev) + list.len(incoming) <= PACKET {
+                        list.append(mut prev, incoming)
+                        return Ok(())
+                    }
+                }
+            },
+            ExtendedStderr(_, incoming) => {
+                if let Some(ExtendedStderr(_, mut prev)) = ch.events[last] {
+                    if list.len(prev) + list.len(incoming) <= PACKET {
+                        list.append(mut prev, incoming)
+                        return Ok(())
+                    }
+                }
+            },
+            Writable(_) | Eof(_) | Exit(_, _) | Closed(_) => {},
+        }
+    }
+    if ch.queued_count >= MAX_QUEUED_EVENTS {
+        return Error(Limit)
+    }
+    list.push(mut ch.events, Some(take event))
+    ch.queued_count += 1
+    Ok(())
+}
+
+fn compact_events(mut ch: Channel) {
+    if ch.queued_count == 0 {
+        list.clear(mut ch.events)
+        ch.event_head = 0
+        return
+    }
+    if ch.event_head >= 64 && ch.event_head * 2 >= list.len(ch.events) {
+        let mut fresh: List[Option[ChannelEvent]] = list.with_capacity(ch.queued_count)
+        let mut i = ch.event_head
+        let n = list.len(ch.events)
+        while i < n {
+            let slot = replace(mut ch.events[i], None)
+            if option.is_some(slot) {
+                list.push(mut fresh, take slot)
+            }
+            i += 1
+        }
+        ch.events = take fresh
+        ch.event_head = 0
+    }
+}
+
+fn has_ready_event(ch: Channel) -> bool noalloc {
+    ch.queued_count > 0
+        || (ch.pending_writable && !ch.local_eof && !ch.local_close && !ch.peer_close)
+}
+
+fn pop_event_from(
+    mut m: Mux,
+    idx: u64,
+    until: Until,
+) -> Result[Option[ChannelEvent], client.Failure] waits {
+    if m.channels[idx].pending_writable
+        && !m.channels[idx].local_eof
+        && !m.channels[idx].local_close
+        && !m.channels[idx].peer_close {
+        m.channels[idx].pending_writable = false
+        return Ok(Some(Writable(m.channels[idx].id)))
+    }
+    if m.channels[idx].queued_count == 0 {
+        return Ok(None)
+    }
+    while m.channels[idx].event_head < list.len(m.channels[idx].events) {
+        let at = m.channels[idx].event_head
+        m.channels[idx].event_head += 1
+        let slot = replace(mut m.channels[idx].events[at], None)
+        if let Some(take ev) = take slot {
+            m.channels[idx].queued_count -= 1
+            compact_events(mut m.channels[idx])
+            let consumed = match view ev {
+                Data(_, payload) => list.len(payload),
+                ExtendedStderr(_, payload) => list.len(payload),
+                Writable(_) | Eof(_) | Exit(_, _) | Closed(_) => 0u64,
+            }
+            if consumed > 0 {
+                m.channels[idx].rx_unacked += consumed
+                if !m.channels[idx].peer_eof
+                    && !m.channels[idx].local_close
+                    && !m.channels[idx].peer_close
+                    && m.channels[idx].rx_unacked >= WINDOW / 2 {
+                    let increment: u32 = int.narrow(m.channels[idx].rx_unacked)
+                    let peer = m.channels[idx].peer
+                    let mut adjust = addressed(93, peer)
+                    list.put_word_be(mut adjust, increment)
+                    client.renew(mut m.t, until)?
+                    client.send_packet(mut m.t, adjust, until)?
+                    m.channels[idx].rx_remaining += m.channels[idx].rx_unacked
+                    m.channels[idx].rx_unacked = 0
+                }
+            }
+            if m.channels[idx].local_close
+                && m.channels[idx].peer_close
+                && m.channels[idx].queued_count == 0 {
+                remove_channel(mut m, idx)
+            }
+            return Ok(Some(take ev))
+        }
+    }
+    m.channels[idx].queued_count = 0
+    compact_events(mut m.channels[idx])
+    Ok(None)
+}
+
+fn channel_request(
+    mut m: Mux,
+    idx: u64,
+    b: Bytes,
+    mut i: u64,
+    until: Until,
+) -> Result[(), client.Failure] waits {
+    let name = client.field(b, mut i)?
+    let want = client.byte(b, mut i)? != 0
+    if m.channels[idx].local_close || m.channels[idx].peer_close {
+        return Ok(())
+    }
+    let status = name == b"exit-status"
+    let signal = name == b"exit-signal"
+    if signal || status {
+        if m.channels[idx].exit != Missing {
+            return Error(Protocol)
+        }
+        let parsed = if status {
+            Status(client.word(b, mut i)?)
+        } else {
+            let sig = client.field(b, mut i)?
+            if !ssh.algorithm_name(sig) {
+                return Error(Protocol)
+            }
+            let core_dumped = client.byte(b, mut i)? != 0
+            let _ = client.field(b, mut i)?
+            let _ = client.field(b, mut i)?
+            Signal(clone(sig), core_dumped)
+        }
+        client.end(b, i)?
+        m.channels[idx].exit = clone(parsed)
+        let id = m.channels[idx].id
+        push_event(mut m.channels[idx], Exit(id, take parsed))?
+    }
+    if want {
+        let tag = if status || signal {
+            99u8
+        } else {
+            100u8
+        }
+        client.renew(mut m.t, until)?
+        client.send_packet(mut m.t, addressed(tag, m.channels[idx].peer), until)?
+    }
+    Ok(())
+}
+
+fn dispatch_packet(
+    mut m: Mux,
+    take packet: Bytes,
+    until: Until,
+) -> Result[(), client.Failure] waits {
+    let mut b = take packet
+    let mut i = 1u64
+    match b[0] {
+        80 => {
+            let _ = client.field(b, mut i)?
+            if client.byte(b, mut i)? != 0 {
+                client.renew(mut m.t, until)?
+                client.send_packet(mut m.t, client.message(82), until)?
+            }
+            Ok(())
+        },
+        90 => {
+            let _ = client.field(b, mut i)?
+            let peer = client.word(b, mut i)?
+            let _ = client.word(b, mut i)?
+            let _ = client.word(b, mut i)?
+            let mut denied = addressed(92, peer)
+            list.put_word_be(mut denied, 1u32)
+            ssh.put_string(mut denied, b"")
+            ssh.put_string(mut denied, b"")
+            client.renew(mut m.t, until)?
+            client.send_packet(mut m.t, denied, until)
+        },
+        93 => {
+            let id = client.word(b, mut i)?
+            let Some(idx) = find_channel(m.channels, id) else {
+                let _ = client.word(b, mut i)?
+                client.end(b, i)?
+                return Ok(())
+            }
+            if m.channels[idx].local_close || m.channels[idx].peer_close {
+                let _ = client.word(b, mut i)?
+                client.end(b, i)?
+                return Ok(())
+            }
+            add_credit(mut m.channels[idx].credit, b, mut i)?
+            if !m.channels[idx].local_eof && m.channels[idx].credit > 0 {
+                m.channels[idx].pending_writable = true
+            }
+            Ok(())
+        },
+        94 | 95 => {
+            let id = client.word(b, mut i)?
+            let extended = b[0] == 95
+            if extended && client.word(b, mut i)? != 1 {
+                return Error(Protocol)
+            }
+            let n = list.len(client.field(b, mut i)?)
+            client.end(b, i)?
+            let Some(idx) = find_channel(m.channels, id) else {
+                return Ok(())
+            }
+            if m.channels[idx].peer_close {
+                return Ok(())
+            }
+            if m.channels[idx].peer_eof && !m.channels[idx].local_close {
+                return Error(Protocol)
+            }
+            if n > PACKET || n > m.channels[idx].rx_remaining {
+                if m.channels[idx].local_close {
+                    return Ok(())
+                }
+                return Error(Window)
+            }
+            m.channels[idx].rx_remaining -= n
+            if m.channels[idx].local_close {
+                return Ok(())
+            }
+            list.copy_within(mut b, i - n, 0, n)
+            list.truncate(mut b, n)
+            let ev = if extended {
+                ExtendedStderr(id, take b)
+            } else {
+                Data(id, take b)
+            }
+            push_event(mut m.channels[idx], take ev)
+        },
+        96 => {
+            let id = client.word(b, mut i)?
+            client.end(b, i)?
+            let Some(idx) = find_channel(m.channels, id) else {
+                return Ok(())
+            }
+            if m.channels[idx].local_close || m.channels[idx].peer_close {
+                return Ok(())
+            }
+            if m.channels[idx].peer_eof {
+                return Error(Protocol)
+            }
+            m.channels[idx].peer_eof = true
+            push_event(mut m.channels[idx], Eof(id))
+        },
+        97 => {
+            let id = client.word(b, mut i)?
+            client.end(b, i)?
+            let Some(idx) = find_channel(m.channels, id) else {
+                return Ok(())
+            }
+            if m.channels[idx].peer_close {
+                return Ok(())
+            }
+            let was_local_close = m.channels[idx].local_close
+            m.channels[idx].peer_close = true
+            m.channels[idx].pending_writable = false
+            if !was_local_close {
+                let peer = m.channels[idx].peer
+                m.channels[idx].local_close = true
+                client.renew(mut m.t, until)?
+                client.send_packet(mut m.t, addressed(97, peer), until)?
+                return push_event(mut m.channels[idx], Closed(id))
+            }
+            if m.channels[idx].queued_count == 0 {
+                remove_channel(mut m, idx)
+            }
+            Ok(())
+        },
+        98 => {
+            let id = client.word(b, mut i)?
+            let Some(idx) = find_channel(m.channels, id) else {
+                let _ = client.field(b, mut i)?
+                let _ = client.byte(b, mut i)?
+                return Ok(())
+            }
+            channel_request(mut m, idx, b, mut i, until)
+        },
+        _ => Error(Protocol),
+    }
+}
+
+fn open_channel_raw(
+    mut m: Mux,
+    id: ChannelId,
+    req: Bytes,
+    until: Until,
+) -> Result[u32, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    m.closed = true
+    client.renew(mut m.t, until)?
+    client.send_packet(mut m.t, req, until)?
+    loop {
+        let b = client.incoming(mut m.t, until)?
+        if b[0] == 91 || b[0] == 92 {
+            let mut i = 1u64
+            let target = client.word(b, mut i)?
+            if target != id {
+                return Error(Protocol)
+            }
+            if b[0] == 92 {
+                let _ = client.word(b, mut i)?
+                let _ = client.field(b, mut i)?
+                let _ = client.field(b, mut i)?
+                client.end(b, i)?
+                m.closed = false
+                return Error(Refused)
+            }
+            let peer = client.word(b, mut i)?
+            let credit: u64 = int.widen(client.word(b, mut i)?)
+            let packet: u64 = int.widen(client.word(b, mut i)?)
+            if packet == 0 {
+                return Error(Window)
+            }
+            client.end(b, i)?
+            list.push(
+                mut m.channels,
+                Channel(
+                    id,
+                    peer,
+                    credit,
+                    packet,
+                    rx_remaining: WINDOW,
+                    rx_unacked: 0,
+                    local_eof: false,
+                    peer_eof: false,
+                    local_close: false,
+                    peer_close: false,
+                    exit: Missing,
+                    pending_writable: false,
+                    events: list.new(),
+                    event_head: 0,
+                    queued_count: 0,
+                ),
+            )
+            m.closed = false
+            return Ok(peer)
+        }
+        dispatch_packet(mut m, take b, until)?
+    }
+}
+
+fn await_channel_reply(
+    mut m: Mux,
+    id: ChannelId,
+    until: Until,
+) -> Result[(), client.Failure] waits {
+    m.closed = true
+    loop {
+        let b = client.incoming(mut m.t, until)?
+        if b[0] == 99 || b[0] == 100 {
+            let mut i = 1u64
+            let target = client.word(b, mut i)?
+            if target != id {
+                return Error(Protocol)
+            }
+            client.end(b, i)?
+            m.closed = false
+            if b[0] == 99 {
+                return Ok(())
+            }
+            let _ = close_channel(mut m, id, until)
+            return Error(Refused)
+        }
+        if b[0] == 97 {
+            let mut i = 1u64
+            if client.word(b, mut i)? == id {
+                dispatch_packet(mut m, take b, until)?
+                if let Some(idx) = find_channel(m.channels, id) {
+                    remove_channel(mut m, idx)
+                }
+                m.closed = false
+                return Error(Refused)
+            }
+        }
+        dispatch_packet(mut m, take b, until)?
+    }
+}
+
+fn open_session_channel(
+    mut m: Mux,
+    until: Until,
+) -> Result[(ChannelId, u32), client.Failure] waits {
+    let id = alloc_id(mut m)?
+    let mut req = client.message(90)
+    ssh.put_string(mut req, b"session")
+    list.put_word_be(mut req, id)
+    list.put_word_be(mut req, (int.narrow(WINDOW) : u32))
+    list.put_word_be(mut req, (int.narrow(PACKET) : u32))
+    let peer = open_channel_raw(mut m, id, req, until)?
+    Ok((id, peer))
+}
+
+/// Opens a remote shell command channel. Quote any variable arguments before use.
+pub fn open_exec(
+    mut m: Mux,
+    command: String,
+    env: List[(String, String)],
+    until: Until,
+) -> Result[ChannelId, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    let n = string.byte_len(command)
+    if n == 0 || n > 32768 || list.find_byte(string.as_bytes(command), 0, n, 0) != None {
+        return Error(Protocol)
+    }
+    for (name, value) in env {
+        let _ = environment(0u32, name, value)?
+    }
+    let (id, peer) = open_session_channel(mut m, until)?
+    m.closed = true
+    for (name, value) in env {
+        client.renew(mut m.t, until)?
+        client.send_packet(mut m.t, environment(peer, name, value)?, until)?
+    }
+    let mut run = addressed(98, peer)
+    ssh.put_string(mut run, b"exec")
+    list.push(mut run, 1u8)
+    ssh.put_string(mut run, string.as_bytes(command))
+    client.renew(mut m.t, until)?
+    client.send_packet(mut m.t, run, until)?
+    await_channel_reply(mut m, id, until)?
+    Ok(id)
+}
+
+/// Opens an RFC 4254 subsystem channel (such as `"sftp"`).
+pub fn open_subsystem(
+    mut m: Mux,
+    name: String,
+    until: Until,
+) -> Result[ChannelId, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    let n = string.byte_len(name)
+    if n == 0 || n > 256 || list.find_byte(string.as_bytes(name), 0, n, 0) != None {
+        return Error(Protocol)
+    }
+    let (id, peer) = open_session_channel(mut m, until)?
+    m.closed = true
+    let mut req = addressed(98, peer)
+    ssh.put_string(mut req, b"subsystem")
+    list.push(mut req, 1u8)
+    ssh.put_string(mut req, string.as_bytes(name))
+    client.renew(mut m.t, until)?
+    client.send_packet(mut m.t, req, until)?
+    await_channel_reply(mut m, id, until)?
+    Ok(id)
+}
+
+/// Opens an RFC 4254 section 7.2 `direct-tcpip` local forwarding channel.
+pub fn open_direct_tcpip(
+    mut m: Mux,
+    host: String,
+    port: u16,
+    orig_host: String,
+    orig_port: u16,
+    until: Until,
+) -> Result[ChannelId, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    let hn = string.byte_len(host)
+    let on = string.byte_len(orig_host)
+    if hn == 0
+        || hn > 255
+        || on > 255
+        || list.find_byte(string.as_bytes(host), 0, hn, 0) != None
+        || list.find_byte(string.as_bytes(orig_host), 0, on, 0) != None {
+        return Error(Protocol)
+    }
+    let id = alloc_id(mut m)?
+    let mut req = client.message(90)
+    ssh.put_string(mut req, b"direct-tcpip")
+    list.put_word_be(mut req, id)
+    list.put_word_be(mut req, (int.narrow(WINDOW) : u32))
+    list.put_word_be(mut req, (int.narrow(PACKET) : u32))
+    ssh.put_string(mut req, string.as_bytes(host))
+    list.put_word_be(mut req, (int.widen(port) : u32))
+    ssh.put_string(mut req, string.as_bytes(orig_host))
+    list.put_word_be(mut req, (int.widen(orig_port) : u32))
+    let _ = open_channel_raw(mut m, id, req, until)?
+    Ok(id)
+}
+
+fn channel_writable(ch: Channel) -> u64 noalloc {
+    if ch.local_eof || ch.local_close || ch.peer_close {
+        return 0
+    }
+    let n = if ch.credit < ch.packet {
+        ch.credit
+    } else {
+        ch.packet
+    }
+    if n < PACKET {
+        n
+    } else {
+        PACKET
+    }
+}
+
+/// Maximum payload bytes accepted in one write on `id` at the current peer window.
+pub fn writable(m: Mux, id: ChannelId) -> u64 noalloc {
+    if m.closed {
+        return 0
+    }
+    let Some(idx) = find_channel(m.channels, id) else {
+        return 0
+    }
+    channel_writable(m.channels[idx])
+}
+
+/// Sends at most one packet on channel `id`. Never blocks waiting for WINDOW_ADJUST.
+pub fn write(
+    mut m: Mux,
+    id: ChannelId,
+    data: Bytes,
+    until: Until,
+) -> Result[u64, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    let Some(idx) = find_channel(m.channels, id) else {
+        return Error(Closed)
+    }
+    if m.channels[idx].local_eof || m.channels[idx].local_close || m.channels[idx].peer_close {
+        return Error(Closed)
+    }
+    let available = channel_writable(m.channels[idx])
+    let n = if list.len(data) < available {
+        list.len(data)
+    } else {
+        available
+    }
+    if n == 0 {
+        return Ok(0)
+    }
+    let peer = m.channels[idx].peer
+    m.closed = true
+    client.renew(mut m.t, until)?
+    let mut head = addressed(94, peer)
+    let size: u32 = int.narrow(n)
+    list.put_word_be(mut head, size)
+    client.send_data(mut m.t, head, list.slice(data, 0, n), until)?
+    m.channels[idx].credit -= n
+    m.closed = false
+    Ok(n)
+}
+
+pub fn send_eof(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    let Some(idx) = find_channel(m.channels, id) else {
+        return Error(Closed)
+    }
+    if m.channels[idx].local_eof || m.channels[idx].local_close || m.channels[idx].peer_close {
+        return Error(Closed)
+    }
+    let peer = m.channels[idx].peer
+    m.closed = true
+    client.renew(mut m.t, until)?
+    client.send_packet(mut m.t, addressed(96, peer), until)?
+    m.channels[idx].local_eof = true
+    m.channels[idx].pending_writable = false
+    m.closed = false
+    Ok(())
+}
+
+pub fn close_channel(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    let Some(idx) = find_channel(m.channels, id) else {
+        return Ok(())
+    }
+    if m.channels[idx].local_close {
+        return Ok(())
+    }
+    let peer = m.channels[idx].peer
+    m.channels[idx].local_close = true
+    m.channels[idx].pending_writable = false
+    list.clear(mut m.channels[idx].events)
+    m.channels[idx].event_head = 0
+    m.channels[idx].queued_count = 0
+    m.closed = true
+    client.renew(mut m.t, until)?
+    client.send_packet(mut m.t, addressed(97, peer), until)?
+    if m.channels[idx].peer_close {
+        remove_channel(mut m, idx)
+    }
+    m.closed = false
+    Ok(())
+}
+
+fn next_ready_index(m: Mux) -> Option[u64] noalloc {
+    let n = list.len(m.channels)
+    if n == 0 {
+        return None
+    }
+    let mut step = 0u64
+    while step < n {
+        let idx = (m.poll_cursor + step) % n
+        if has_ready_event(m.channels[idx]) {
+            return Some(idx)
+        }
+        step += 1
+    }
+    None
+}
+
+/// Polls for the next event on any channel, buffering per-channel queues with backpressure.
+pub fn poll(mut m: Mux, until: Until) -> Result[ChannelEvent, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    m.closed = true
+    loop {
+        if let Some(idx) = next_ready_index(m) {
+            let next_cursor = idx + 1
+            if let Some(take ev) = pop_event_from(mut m, idx, until)? {
+                let n = list.len(m.channels)
+                m.poll_cursor = if n == 0 {
+                    0
+                } else {
+                    next_cursor % n
+                }
+                m.closed = false
+                return Ok(take ev)
+            }
+        }
+        let b = client.incoming(mut m.t, until)?
+        dispatch_packet(mut m, take b, until)?
+    }
+}
+
+/// Polls exclusively for events on `id`, leaving other channels' events buffered in their queues.
+pkg fn poll_channel(
+    mut m: Mux,
+    id: ChannelId,
+    until: Until,
+) -> Result[ChannelEvent, client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    m.closed = true
+    loop {
+        let Some(idx) = find_channel(m.channels, id) else {
+            m.closed = false
+            return Error(Closed)
+        }
+        if has_ready_event(m.channels[idx]) {
+            if let Some(take ev) = pop_event_from(mut m, idx, until)? {
+                m.closed = false
+                return Ok(take ev)
+            }
+        }
+        let b = client.incoming(mut m.t, until)?
+        dispatch_packet(mut m, take b, until)?
+    }
+}
+
+/// Requests fresh traffic keys without dropping or reordering in-flight channel messages.
+pub fn rekey(mut m: Mux, until: Until) -> Result[(), client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    m.closed = true
+    client.exchange(mut m.t, b"", until)?
+    m.closed = false
+    Ok(())
+}
+
+/// Closes remaining open channels and sends SSH_MSG_DISCONNECT.
+pub fn close(take m: Mux, until: Until) -> Result[(), client.Failure] waits {
+    let mut active = take m
+    if active.closed {
+        return Ok(())
+    }
+    active.closed = true
+    let n = list.len(active.channels)
+    let mut i = 0u64
+    while i < n {
+        if !active.channels[i].local_close {
+            let peer = active.channels[i].peer
+            client.send_packet(mut active.t, addressed(97, peer), until)?
+        }
+        i += 1
+    }
+    client.disconnect(mut active.t, until)
+}

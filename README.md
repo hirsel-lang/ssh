@@ -4,13 +4,14 @@ SSH clients, OpenSSH public keys and SSH signatures for Hirsel.
 `hirsel.ai/ssh@1` depends only on `std@1`.
 The caller supplies all streams, credentials, trust data, randomness and time.
 
-## Run one remote command
+## Multiplexed channels, SFTP v3, and local forwarding
 
 ```hirsel
 let policy = ssh.hosts.known_hosts(pins, "repo.example", 22)?
 let signer = ssh.client.ed25519_signer(take key)?
 let session = ssh.client.connect(take socket, random, clock, take policy, "git", take signer, until)?
-let mut cmd = ssh.client.execute(take session, "git-upload-pack 'owner/repo.git'", until)?
+let mut m = ssh.mux.from_session(take session)
+let ch = ssh.mux.open_exec(mut m, "git-upload-pack 'owner/repo.git'", [], until)?
 ```
 
 Use a connected socket and a PKCS#8 Ed25519 `Secret[Bytes]` with
@@ -18,10 +19,22 @@ Use a connected socket and a PKCS#8 Ed25519 `Secret[Bytes]` with
 select a public blob from `identities`, and pass `ViaAgent(take agent, take blob)`.
 The command goes directly to the remote shell. Quote variable arguments.
 
-`write` returns the number of input bytes accepted. Drain `receive` when the
-window is empty and retry after `Writable`. Use `finish_input` for EOF and
-continue reading stdout and stderr until `Finished`. The
-[loopback consumer](interop/check.hirsel) exercises both directions.
+`ssh.mux` multiplexes `open_exec`, `open_subsystem`, and `open_direct_tcpip`
+channels over one `Mux` session with per-channel RFC 4254 flow control, bounded
+receive queues, and close-handshake symmetry before channel-ID reuse.
+`mux.write` returns the number of input bytes accepted without blocking on
+`WINDOW_ADJUST`. Drain `mux.poll` when a channel's window is empty and retry
+after `Writable(id)`. Use `mux.send_eof` for EOF and `mux.close_channel` /
+`mux.close` to tear down channels or the session. The
+[loopback consumer](interop/check.hirsel) exercises bidirectional streaming and
+mid-transfer rekeying.
+
+`ssh.sftp` implements an SFTP v3 (`draft-ietf-secsh-filexfer-02`) client over
+`mux.open_subsystem(mut m, "sftp", until)` with `stat`, `lstat`, `open`,
+`read_at`, `write_at`, pipelined `get_pipelined` and `put_pipelined` (handling
+short reads, out-of-order replies, and mid-transfer rekeys), `readdir`,
+`rename` (using `posix-rename@openssh.com` when `replace: true`), `remove`,
+`mkdir`, and `close_handle`.
 
 The [client profile](SPEC.md#client-transport) requires strict key exchange.
 It has functional interoperability checks and has not had a security audit.

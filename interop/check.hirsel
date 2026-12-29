@@ -50,89 +50,103 @@ pub fn main(
         Ok(take s) => take s,
     }
     assert(mode != "wrong")
+    let mut m = ssh.mux.from_session(take session)
     if mode == "git" {
         let expected = result.unwrap(std.hex.decode_string(option.unwrap(args.get(argv, 3))))
         assert(list.len(expected) >= 4)
-        let mut git_cmd = ssh.client.execute(
-            take session,
-            "git-upload-pack 'owner/repo.git'",
-            until,
-        )?
+        let ch = ssh.mux.open_exec(mut m, "git-upload-pack 'owner/repo.git'", [], until)?
         let mut response: Bytes = list.new()
+        let mut exit_status: ssh.mux.Exit = Missing
         loop {
-            let event = ssh.client.receive(mut git_cmd, until)?
+            let event = ssh.mux.poll(mut m, until)?
             match view event {
-                Stdout(chunk) => {
+                Data(id, chunk) => {
+                    assert(id == ch)
                     list.append(mut response, chunk)
                     assert(list.len(response) <= list.len(expected))
                     if list.len(response) == list.len(expected) {
                         assert(response == expected)
-                        assert(ssh.client.write(mut git_cmd, b"0000", until)? == 4)
-                        ssh.client.finish_input(mut git_cmd, until)?
+                        assert(ssh.mux.write(mut m, ch, b"0000", until)? == 4)
+                        ssh.mux.send_eof(mut m, ch, until)?
                     }
                 },
-                Stderr(_) => return Error(Protocol),
-                Finished(status) => {
-                    assert(status == Status(0) && response == expected)
+                ExtendedStderr(_, _) => return Error(Protocol),
+                Exit(id, status) => {
+                    assert(id == ch)
+                    exit_status = clone(status)
+                },
+                Closed(id) => {
+                    assert(id == ch && exit_status == Status(0) && response == expected)
+                    ssh.mux.close(take m, until)?
                     let _ = stdout.write(out, "empty repository advertisement verified\n")
                     return Ok(())
                 },
-                Writable | Eof => {},
+                Writable(_) | Eof(_) => {},
             }
         }
     }
-    let mut cmd = ssh.client.execute(take session, "cat; printf marker >&2; exit 23", until)?
-    ssh.client.rekey(mut cmd, until)?
+    let ch = ssh.mux.open_exec(mut m, "cat; printf marker >&2; exit 23", [], until)?
+    ssh.mux.rekey(mut m, until)?
     let total = 67112961u64
     let mut rekeys = 0u64
     let mut sent = 0u64
     let mut received = 0u64
     let mut errors: Bytes = list.new()
     let mut eof = false
+    let mut exit_status: ssh.mux.Exit = Missing
     let mut block: Bytes = list.new()
     for i in 0u64 .. 32768 {
         list.push(mut block, int.truncate(i % 251))
     }
     loop {
-        while sent < total && ssh.client.writable(cmd) != 0 {
+        while sent < total && ssh.mux.writable(m, ch) != 0 {
             let at = sent % 32768
             let end = if total - sent < 32768 - at {
                 at + total - sent
             } else {
                 32768u64
             }
-            sent += ssh.client.write(mut cmd, list.slice(block, at, end), until)?
+            sent += ssh.mux.write(mut m, ch, list.slice(block, at, end), until)?
             if sent == total {
-                ssh.client.finish_input(mut cmd, until)?
+                ssh.mux.send_eof(mut m, ch, until)?
             }
         }
-        let event = ssh.client.receive(mut cmd, until)?
+        let event = ssh.mux.poll(mut m, until)?
         match view event {
-            Stdout(bytes_out) => {
+            Data(id, bytes_out) => {
+                assert(id == ch)
                 for b in bytes_out {
                     assert(b == block[received % 32768])
                     received += 1
                 }
                 if received > (rekeys + 1) * 9000000 {
-                    if let Error(e) = ssh.client.rekey(mut cmd, until) {
-                        if e != WrongState {
-                            return Error(e)
-                        }
-                    } else {
-                        rekeys += 1
-                    }
+                    ssh.mux.rekey(mut m, until)?
+                    rekeys += 1
                 }
             },
-            Stderr(chunk) => {
+            ExtendedStderr(id, chunk) => {
+                assert(id == ch)
                 list.append(mut errors, chunk)
             },
-            Eof => {
+            Eof(id) => {
+                assert(id == ch)
                 eof = true
             },
-            Writable => {},
-            Finished(status) => {
-                assert(status == Status(23) && errors == b"marker" && received == total && eof)
+            Exit(id, status) => {
+                assert(id == ch)
+                exit_status = clone(status)
+            },
+            Writable(_) => {},
+            Closed(id) => {
+                assert(
+                    id == ch
+                        && exit_status == Status(23)
+                        && errors == b"marker"
+                        && received == total
+                        && eof,
+                )
                 assert(rekeys >= 4)
+                ssh.mux.close(take m, until)?
                 let _ = stdout.write(
                     out, "\(mode) verified \(received) bytes, \(rekeys) rekeys mid-transfer and exit 23\n",
                 )

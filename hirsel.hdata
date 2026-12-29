@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "1.0.5",
     min_hirsel: "0.5.0",
     description: Some(
-        "SSH client sessions, exec channels, OpenSSH known_hosts, public keys, fingerprints and SSH signatures.",
+        "SSH client sessions, multiplexed channels, SFTP v3, direct-tcpip forwarding, OpenSSH known_hosts, public keys, fingerprints and SSH signatures.",
     ),
     topics: Some(["ssh", "openssh", "sshsig", "ed25519", "crypto"]),
     charge: ChargeV1,
@@ -16,7 +16,8 @@ pkg_v1.Package(
         ("keys.hirsel", "client"),
         ("kex.hirsel", "client"),
         ("auth.hirsel", "client"),
-        ("exec.hirsel", "client"),
+        ("mux.hirsel", "mux"),
+        ("sftp.hirsel", "sftp"),
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
@@ -28,9 +29,11 @@ pkg_v1.Package(
             ("conformance_laws.hirsel", "conformance"),
             ("openssh_vectors.hirsel", "openssh_vectors"),
             ("transport_tests.hirsel", "client"),
+            ("mux_laws.hirsel", "mux"),
+            ("mux_sftp_tests.hirsel", "mux_tests"),
         ],
-        root_limit: Some(67108864),
-        grants: [],
+        root_limit: Some(134217728),
+        grants: [Tasks],
         runs: [],
     )),
 )

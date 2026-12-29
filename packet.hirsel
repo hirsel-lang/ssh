@@ -1,4 +1,4 @@
-//! Strict SSH-2 client for a single exec channel.
+//! Strict SSH-2 transport, strict KEX, and public-key authentication client.
 
 pub type Failure: key + send =
     Protocol
@@ -21,7 +21,7 @@ pub type Failure: key + send =
 
 const MAX_PACKET: u64 = 262144
 
-fn word(b: Bytes, mut at: u64) -> Result[u32, Failure] {
+pkg fn word(b: Bytes, mut at: u64) -> Result[u32, Failure] {
     if at > list.len(b) || list.len(b) - at < 4 {
         return Error(Truncated)
     }
@@ -30,7 +30,7 @@ fn word(b: Bytes, mut at: u64) -> Result[u32, Failure] {
     Ok(n)
 }
 
-fn byte(b: Bytes, mut at: u64) -> Result[u8, Failure] {
+pkg fn byte(b: Bytes, mut at: u64) -> Result[u8, Failure] {
     if at >= list.len(b) {
         return Error(Truncated)
     }
@@ -39,7 +39,7 @@ fn byte(b: Bytes, mut at: u64) -> Result[u8, Failure] {
     Ok(v)
 }
 
-fn field(b: Bytes, mut at: u64) -> Result[View[Bytes], Failure] in b {
+pkg fn field(b: Bytes, mut at: u64) -> Result[View[Bytes], Failure] in b {
     let n: u64 = int.widen(word(b, mut at)?)
     if n > list.len(b) - at {
         return Error(Truncated)
@@ -48,14 +48,14 @@ fn field(b: Bytes, mut at: u64) -> Result[View[Bytes], Failure] in b {
     Ok(list.slice(b, at - n, at))
 }
 
-fn end(b: Bytes, at: u64) -> Result[(), Failure] {
+pkg fn end(b: Bytes, at: u64) -> Result[(), Failure] {
     if at != list.len(b) {
         return Error(Protocol)
     }
     Ok(())
 }
 
-fn message(tag: u8) -> Bytes {
+pkg fn message(tag: u8) -> Bytes {
     let mut b: Bytes = list.new()
     list.push(mut b, tag)
     b

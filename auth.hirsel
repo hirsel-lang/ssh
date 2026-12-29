@@ -8,6 +8,11 @@ pub opaque type Session {
     transport: Transport
 }
 
+pkg fn take_transport(take session: Session) -> Transport {
+    let Session(transport: take t) = take session
+    take t
+}
+
 pub fn agent(take socket: Socket) -> Agent {
     Agent(io: stream(take socket))
 }
@@ -293,6 +298,8 @@ pub fn handshake(
         tx: plain(),
         rx: plain(),
         started: 0,
+        rekey_bytes: 1073741824,
+        rekey_count: 0,
         pending: list.new(),
         body: list.new(),
         packet: list.new(),

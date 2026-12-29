@@ -305,14 +305,14 @@ fn compact_rx(mut s: Sftp) {
     if held == 0 {
         list.clear(mut s.rx)
         s.rx_at = 0
-    } else if s.rx_at >= 65536 {
+    } else if s.rx_at >= 262144 {
         list.copy_within(mut s.rx, s.rx_at, 0, held)
         list.truncate(mut s.rx, held)
         s.rx_at = 0
     }
 }
 
-fn try_take_packet(mut s: Sftp) -> Result[Option[Bytes], SftpError] {
+fn peek_packet(s: Sftp) -> Result[Option[(u64, u64)], SftpError] {
     let held = list.len(s.rx) - s.rx_at
     if held < 4 {
         return Ok(None)
@@ -329,17 +329,32 @@ fn try_take_packet(mut s: Sftp) -> Result[Option[Bytes], SftpError] {
         return Ok(None)
     }
     let start = s.rx_at + 4
-    let packet = clone(list.slice(s.rx, start, start + len))
-    s.rx_at += 4 + len
+    Ok(Some((start, start + len)))
+}
+
+fn consume_packet(mut s: Sftp, end: u64) {
+    s.rx_at = end
     compact_rx(mut s)
+}
+
+fn try_take_packet(mut s: Sftp) -> Result[Option[Bytes], SftpError] {
+    let Some((start, end)) = peek_packet(s)? else {
+        return Ok(None)
+    }
+    let packet = clone(list.slice(s.rx, start, end))
+    consume_packet(mut s, end)
     Ok(Some(take packet))
 }
 
 fn pump_channel_once(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] waits {
-    let ev = mux.poll_channel(mut m, s.channel, until) ?=> |e| Ssh(e)
-    match take ev {
+    let held = list.len(s.rx) - s.rx_at
+    let cap = MAX_RX_BUFFER - held
+    let ev = mux.poll_channel_into(mut m, s.channel, mut s.rx, cap, until) ?=> |e| Ssh(e)
+    let Some(take event) = take ev else {
+        return Ok(())
+    }
+    match take event {
         Data(_, take chunk) => {
-            let held = list.len(s.rx) - s.rx_at
             if held + list.len(chunk) > MAX_RX_BUFFER {
                 return Error(TooLarge)
             }
@@ -615,26 +630,44 @@ pub fn read_at(
     list.put_word_be(mut req, offset)
     list.put_word_be(mut req, len)
     send_framed(mut s, mut m, finish_packet(take req)?, until)?
-    let (tag, pkt) = expect_reply(mut s, mut m, id, until)?
-    let mut at = 5u64
-    if tag == FXP_DATA {
-        let data = read_bytes(pkt, mut at)?
-        check_end(pkt, at)?
-        let n = list.len(data)
-        if n > int.widen(len) {
-            return Error(Protocol("oversized sftp read response"))
-        }
-        list.append(mut out, data)
-        return Ok(n)
+    if s.closed {
+        return Error(Ssh(Closed))
     }
-    if tag == FXP_STATUS {
-        let (code, msg) = parse_status(pkt, mut at)?
-        if code == FX_EOF {
-            return Ok(0)
+    loop {
+        if let Some((start, end)) = peek_packet(s)? {
+            let res = {
+                let pkt = list.slice(s.rx, start, end)
+                let tag = pkt[0]
+                let mut at = 1u64
+                let reply_id = read_u32(pkt, mut at)?
+                if reply_id != id {
+                    Error(Protocol("sftp request id mismatch"))
+                } else if tag == FXP_DATA {
+                    let data = read_bytes(pkt, mut at)?
+                    check_end(pkt, at)?
+                    let n = list.len(data)
+                    if n > int.widen(len) {
+                        Error(Protocol("oversized sftp read response"))
+                    } else {
+                        list.append(mut out, data)
+                        Ok(n)
+                    }
+                } else if tag == FXP_STATUS {
+                    let (code, msg) = parse_status(pkt, mut at)?
+                    if code == FX_EOF {
+                        Ok(0u64)
+                    } else {
+                        Error(Status(code, take msg))
+                    }
+                } else {
+                    Error(Protocol("expected sftp data or status"))
+                }
+            }
+            consume_packet(mut s, end)
+            return res
         }
-        return Error(Status(code, take msg))
+        pump_channel_once(mut s, mut m, until)?
     }
-    Error(Protocol("expected sftp data or status"))
 }
 
 pub fn write_at(
@@ -1091,68 +1124,76 @@ pub fn get_pipelined(
         }
         let mut drained = 0u64
         loop {
-            let next_pkt = match try_take_packet(mut s) {
+            let next_range = match peek_packet(s) {
                 Ok(opt) => opt,
                 Error(e) => {
                     first_err = Some(e)
                     break
                 },
             }
-            let Some(take pkt) = take next_pkt else {
+            let Some((pkt_start, pkt_end)) = next_range else {
                 break
             }
             drained += 1
-            let tag = pkt[0]
-            let mut at = 1u64
-            let reply_id = match read_u32(pkt, mut at) {
-                Ok(v) => v,
-                Error(e) => {
-                    first_err = Some(e)
-                    break
-                },
-            }
-            let Some(req) = take_read_req(mut inflight, reply_id) else {
-                first_err = Some(Protocol("unexpected sftp read reply id"))
-                break
-            }
-            if tag == FXP_DATA {
-                let got = match write_read_data_reply(pkt, at, req, mut dst) {
-                    Ok(n) => n,
-                    Error(e) => {
-                        first_err = Some(e)
-                        break
-                    },
-                }
-                let end_at = req.offset + got
-                if end_at > max_written {
-                    max_written = end_at
-                }
-                let req_len_u64: u64 = int.widen(req.len)
-                if got < req_len_u64 && (!eof_seen || end_at < eof_offset) {
-                    let rem: u32 = int.narrow(req_len_u64 - got)
-                    list.push(mut retries, (end_at, rem))
-                }
-            } else if tag == FXP_STATUS {
-                match parse_status(pkt, mut at) {
-                    Ok((code, msg)) => {
-                        if code == FX_EOF {
-                            eof_seen = true
-                            if req.offset < eof_offset {
-                                eof_offset = req.offset
-                            }
-                        } else {
-                            first_err = Some(Status(code, take msg))
-                            break
+            let step_res: Result[Option[(u64, u32)], SftpError] = {
+                let pkt = list.slice(s.rx, pkt_start, pkt_end)
+                let tag = pkt[0]
+                let mut at = 1u64
+                match read_u32(pkt, mut at) {
+                    Error(e) => Error(e),
+                    Ok(reply_id) => {
+                        match take_read_req(mut inflight, reply_id) {
+                            None => Error(Protocol("unexpected sftp read reply id")),
+                            Some(req) => {
+                                if tag == FXP_DATA {
+                                    match write_read_data_reply(pkt, at, req, mut dst) {
+                                        Error(e) => Error(e),
+                                        Ok(got) => {
+                                            let end_at = req.offset + got
+                                            if end_at > max_written {
+                                                max_written = end_at
+                                            }
+                                            let req_len_u64: u64 = int.widen(req.len)
+                                            if got < req_len_u64
+                                                && (!eof_seen || end_at < eof_offset) {
+                                                let rem: u32 = int.narrow(req_len_u64 - got)
+                                                Ok(Some((end_at, rem)))
+                                            } else {
+                                                Ok(None)
+                                            }
+                                        },
+                                    }
+                                } else if tag == FXP_STATUS {
+                                    match parse_status(pkt, mut at) {
+                                        Error(e) => Error(e),
+                                        Ok((code, msg)) => {
+                                            if code == FX_EOF {
+                                                eof_seen = true
+                                                if req.offset < eof_offset {
+                                                    eof_offset = req.offset
+                                                }
+                                                Ok(None)
+                                            } else {
+                                                Error(Status(code, take msg))
+                                            }
+                                        },
+                                    }
+                                } else {
+                                    Error(Protocol("expected sftp data or status"))
+                                }
+                            },
                         }
                     },
-                    Error(e) => {
-                        first_err = Some(e)
-                        break
-                    },
                 }
-            } else {
-                first_err = Some(Protocol("expected sftp data or status"))
-                break
+            }
+            consume_packet(mut s, pkt_end)
+            match take step_res {
+                Ok(Some(retry)) => list.push(mut retries, retry),
+                Ok(None) => {},
+                Error(take e) => {
+                    first_err = Some(take e)
+                    break
+                },
             }
         }
         if option.is_some(first_err) {
@@ -1301,45 +1342,47 @@ pub fn put_pipelined(
         }
         let mut drained = 0u64
         loop {
-            let next_pkt = match try_take_packet(mut s) {
+            let next_range = match peek_packet(s) {
                 Ok(opt) => opt,
                 Error(e) => {
                     first_err = Some(e)
                     break
                 },
             }
-            let Some(take pkt) = take next_pkt else {
+            let Some((pkt_start, pkt_end)) = next_range else {
                 break
             }
             drained += 1
-            let tag = pkt[0]
-            let mut at = 1u64
-            let reply_id = match read_u32(pkt, mut at) {
-                Ok(v) => v,
-                Error(e) => {
-                    first_err = Some(e)
-                    break
-                },
+            let step_res: Result[(), SftpError] = {
+                let pkt = list.slice(s.rx, pkt_start, pkt_end)
+                let tag = pkt[0]
+                let mut at = 1u64
+                match read_u32(pkt, mut at) {
+                    Error(e) => Error(e),
+                    Ok(reply_id) => {
+                        if !take_write_req(mut inflight, reply_id) {
+                            Error(Protocol("unexpected sftp write reply id"))
+                        } else if tag != FXP_STATUS {
+                            Error(Protocol("expected sftp status for write"))
+                        } else {
+                            match parse_status(pkt, mut at) {
+                                Error(e) => Error(e),
+                                Ok((code, msg)) => {
+                                    if code != FX_OK {
+                                        Error(Status(code, take msg))
+                                    } else {
+                                        Ok(())
+                                    }
+                                },
+                            }
+                        }
+                    },
+                }
             }
-            if !take_write_req(mut inflight, reply_id) {
-                first_err = Some(Protocol("unexpected sftp write reply id"))
+            consume_packet(mut s, pkt_end)
+            if let Error(take e) = take step_res {
+                first_err = Some(take e)
                 break
-            }
-            if tag != FXP_STATUS {
-                first_err = Some(Protocol("expected sftp status for write"))
-                break
-            }
-            match parse_status(pkt, mut at) {
-                Ok((code, msg)) => {
-                    if code != FX_OK {
-                        first_err = Some(Status(code, take msg))
-                        break
-                    }
-                },
-                Error(e) => {
-                    first_err = Some(e)
-                    break
-                },
             }
         }
         if option.is_some(first_err) {

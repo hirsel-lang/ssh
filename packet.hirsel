@@ -220,7 +220,7 @@ fn payload_size(body: Bytes) -> Result[u64, Failure] {
     Ok(list.len(body) - pad - 1)
 }
 
-fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
+fn unpack_into(mut d: Direction, b: Bytes, mut out: Bytes) -> Result[(u64, u64), Failure] {
     let n = frame_size(d, b)?
     if list.len(b) < n {
         return Error(Truncated)
@@ -230,19 +230,26 @@ fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
     let Some(c) = view d.cipher else {
         let size = payload_size(raw)?
         advance(mut d, n)?
-        return Ok(clone(list.slice(raw, 1, 1 + size)))
+        list.clear(mut out)
+        list.append(mut out, list.slice(raw, 1, 1 + size))
+        return Ok((0, size))
     }
-    let mut body: Bytes = list.with_capacity(list.len(raw) - 16)
-    let _ = secret.aead_open(c.key, c.alg, c.nonce, list.slice(b, 0, 4), raw, mut body)
+    list.clear(mut out)
+    list.reserve(mut out, list.len(raw) - 16)
+    let _ = secret.aead_open(c.key, c.alg, c.nonce, list.slice(b, 0, 4), raw, mut out)
         ?=> |_| Integrity
-    let size = payload_size(body)?
+    let size = payload_size(out)?
     advance(mut d, n)?
-    list.copy_within(mut body, 1, 0, size)
-    list.truncate(mut body, size)
-    Ok(take body)
+    Ok((1, size))
 }
 
-const READ: u64 = 65536
+fn unpack(mut d: Direction, b: Bytes) -> Result[Bytes, Failure] {
+    let mut out: Bytes = list.new()
+    let (start, size) = unpack_into(mut d, b, mut out)?
+    Ok(clone(list.slice(out, start, start + size)))
+}
+
+const READ: u64 = 262144
 
 type Stream {
     input: ReadHalf,

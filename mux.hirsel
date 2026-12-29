@@ -200,6 +200,27 @@ fn has_ready_event(ch: Channel) -> bool noalloc {
         || (ch.pending_writable && !ch.local_eof && !ch.local_close && !ch.peer_close)
 }
 
+fn ack_rx(mut m: Mux, idx: u64, consumed: u64, until: Until) -> Result[(), client.Failure] waits {
+    if consumed == 0 {
+        return Ok(())
+    }
+    m.channels[idx].rx_unacked += consumed
+    if !m.channels[idx].peer_eof
+        && !m.channels[idx].local_close
+        && !m.channels[idx].peer_close
+        && m.channels[idx].rx_unacked >= WINDOW / 2 {
+        let increment: u32 = int.narrow(m.channels[idx].rx_unacked)
+        let peer = m.channels[idx].peer
+        let mut adjust = addressed(93, peer)
+        list.put_word_be(mut adjust, increment)
+        client.renew(mut m.t, until)?
+        client.send_packet(mut m.t, adjust, until)?
+        m.channels[idx].rx_remaining += m.channels[idx].rx_unacked
+        m.channels[idx].rx_unacked = 0
+    }
+    Ok(())
+}
+
 fn pop_event_from(
     mut m: Mux,
     idx: u64,
@@ -227,22 +248,7 @@ fn pop_event_from(
                 ExtendedStderr(_, payload) => list.len(payload),
                 Writable(_) | Eof(_) | Exit(_, _) | Closed(_) => 0u64,
             }
-            if consumed > 0 {
-                m.channels[idx].rx_unacked += consumed
-                if !m.channels[idx].peer_eof
-                    && !m.channels[idx].local_close
-                    && !m.channels[idx].peer_close
-                    && m.channels[idx].rx_unacked >= WINDOW / 2 {
-                    let increment: u32 = int.narrow(m.channels[idx].rx_unacked)
-                    let peer = m.channels[idx].peer
-                    let mut adjust = addressed(93, peer)
-                    list.put_word_be(mut adjust, increment)
-                    client.renew(mut m.t, until)?
-                    client.send_packet(mut m.t, adjust, until)?
-                    m.channels[idx].rx_remaining += m.channels[idx].rx_unacked
-                    m.channels[idx].rx_unacked = 0
-                }
-            }
+            ack_rx(mut m, idx, consumed, until)?
             if m.channels[idx].local_close
                 && m.channels[idx].peer_close
                 && m.channels[idx].queued_count == 0 {
@@ -331,60 +337,6 @@ fn dispatch_packet(
             client.renew(mut m.t, until)?
             client.send_packet(mut m.t, denied, until)
         },
-        93 => {
-            let id = client.word(b, mut i)?
-            let Some(idx) = find_channel(m.channels, id) else {
-                let _ = client.word(b, mut i)?
-                client.end(b, i)?
-                return Ok(())
-            }
-            if m.channels[idx].local_close || m.channels[idx].peer_close {
-                let _ = client.word(b, mut i)?
-                client.end(b, i)?
-                return Ok(())
-            }
-            add_credit(mut m.channels[idx].credit, b, mut i)?
-            if !m.channels[idx].local_eof && m.channels[idx].credit > 0 {
-                m.channels[idx].pending_writable = true
-            }
-            Ok(())
-        },
-        94 | 95 => {
-            let id = client.word(b, mut i)?
-            let extended = b[0] == 95
-            if extended && client.word(b, mut i)? != 1 {
-                return Error(Protocol)
-            }
-            let n = list.len(client.field(b, mut i)?)
-            client.end(b, i)?
-            let Some(idx) = find_channel(m.channels, id) else {
-                return Ok(())
-            }
-            if m.channels[idx].peer_close {
-                return Ok(())
-            }
-            if m.channels[idx].peer_eof && !m.channels[idx].local_close {
-                return Error(Protocol)
-            }
-            if n > PACKET || n > m.channels[idx].rx_remaining {
-                if m.channels[idx].local_close {
-                    return Ok(())
-                }
-                return Error(Window)
-            }
-            m.channels[idx].rx_remaining -= n
-            if m.channels[idx].local_close {
-                return Ok(())
-            }
-            list.copy_within(mut b, i - n, 0, n)
-            list.truncate(mut b, n)
-            let ev = if extended {
-                ExtendedStderr(id, take b)
-            } else {
-                Data(id, take b)
-            }
-            push_event(mut m.channels[idx], take ev)
-        },
         96 => {
             let id = client.word(b, mut i)?
             client.end(b, i)?
@@ -449,9 +401,12 @@ fn open_channel_raw(
     m.closed = true
     client.renew(mut m.t, until)?
     client.send_packet(mut m.t, req, until)?
+    let mut no_sink: Bytes = list.new()
     loop {
-        let b = client.incoming(mut m.t, until)?
-        if b[0] == 91 || b[0] == 92 {
+        let (start, len) = client.incoming_into(mut m.t, until)?
+        let tag = client.rx_payload(m.t, start, len)[0]
+        if tag == 91 || tag == 92 {
+            let b = clone(client.rx_payload(m.t, start, len))
             let mut i = 1u64
             let target = client.word(b, mut i)?
             if target != id {
@@ -495,7 +450,7 @@ fn open_channel_raw(
             m.closed = false
             return Ok(peer)
         }
-        dispatch_packet(mut m, take b, until)?
+        let _ = dispatch_rx(mut m, start, len, None, mut no_sink, 0, until)?
     }
 }
 
@@ -505,9 +460,12 @@ fn await_channel_reply(
     until: Until,
 ) -> Result[(), client.Failure] waits {
     m.closed = true
+    let mut no_sink: Bytes = list.new()
     loop {
-        let b = client.incoming(mut m.t, until)?
-        if b[0] == 99 || b[0] == 100 {
+        let (start, len) = client.incoming_into(mut m.t, until)?
+        let tag = client.rx_payload(m.t, start, len)[0]
+        if tag == 99 || tag == 100 {
+            let b = clone(client.rx_payload(m.t, start, len))
             let mut i = 1u64
             let target = client.word(b, mut i)?
             if target != id {
@@ -521,7 +479,8 @@ fn await_channel_reply(
             let _ = close_channel(mut m, id, until)
             return Error(Refused)
         }
-        if b[0] == 97 {
+        if tag == 97 {
+            let b = clone(client.rx_payload(m.t, start, len))
             let mut i = 1u64
             if client.word(b, mut i)? == id {
                 dispatch_packet(mut m, take b, until)?
@@ -532,7 +491,7 @@ fn await_channel_reply(
                 return Error(Refused)
             }
         }
-        dispatch_packet(mut m, take b, until)?
+        let _ = dispatch_rx(mut m, start, len, None, mut no_sink, 0, until)?
     }
 }
 
@@ -802,12 +761,112 @@ fn next_ready_index(m: Mux) -> Option[u64] noalloc {
     None
 }
 
+fn dispatch_rx_fast(
+    t: client.Transport,
+    mut channels: List[Channel],
+    start: u64,
+    len: u64,
+    sink_id: Option[ChannelId],
+    mut sink: Bytes,
+    sink_cap: u64,
+) -> Result[(bool, Option[(u64, u64)]), client.Failure] {
+    let b = client.rx_payload(t, start, len)
+    let tag = b[0]
+    if tag == 93 {
+        let mut i = 1u64
+        let id = client.word(b, mut i)?
+        let Some(idx) = find_channel(channels, id) else {
+            let _ = client.word(b, mut i)?
+            client.end(b, i)?
+            return Ok((true, None))
+        }
+        if channels[idx].local_close || channels[idx].peer_close {
+            let _ = client.word(b, mut i)?
+            client.end(b, i)?
+            return Ok((true, None))
+        }
+        add_credit(mut channels[idx].credit, b, mut i)?
+        if !channels[idx].local_eof && channels[idx].credit > 0 {
+            channels[idx].pending_writable = true
+        }
+        return Ok((true, None))
+    }
+    if tag == 94 || tag == 95 {
+        let mut i = 1u64
+        let id = client.word(b, mut i)?
+        let extended = tag == 95
+        if extended && client.word(b, mut i)? != 1 {
+            return Error(Protocol)
+        }
+        let payload = client.field(b, mut i)?
+        let n = list.len(payload)
+        client.end(b, i)?
+        let Some(idx) = find_channel(channels, id) else {
+            return Ok((true, None))
+        }
+        if channels[idx].peer_close {
+            return Ok((true, None))
+        }
+        if channels[idx].peer_eof && !channels[idx].local_close {
+            return Error(Protocol)
+        }
+        if n > PACKET || n > channels[idx].rx_remaining {
+            if channels[idx].local_close {
+                return Ok((true, None))
+            }
+            return Error(Window)
+        }
+        channels[idx].rx_remaining -= n
+        if channels[idx].local_close {
+            return Ok((true, None))
+        }
+        if !extended && sink_id == Some(id) && channels[idx].queued_count == 0 && n <= sink_cap {
+            list.append(mut sink, payload)
+            return Ok((true, Some((idx, n))))
+        }
+        let chunk = clone(payload)
+        let ev = if extended {
+            ExtendedStderr(id, take chunk)
+        } else {
+            Data(id, take chunk)
+        }
+        push_event(mut channels[idx], take ev)?
+        return Ok((true, None))
+    }
+    Ok((false, None))
+}
+
+fn dispatch_rx(
+    mut m: Mux,
+    start: u64,
+    len: u64,
+    sink_id: Option[ChannelId],
+    mut sink: Bytes,
+    sink_cap: u64,
+    until: Until,
+) -> Result[bool, client.Failure] waits {
+    let (
+        handled,
+        sunk,
+    ) = dispatch_rx_fast(m.t, mut m.channels, start, len, sink_id, mut sink, sink_cap)?
+    if let Some((idx, n)) = sunk {
+        ack_rx(mut m, idx, n, until)?
+        return Ok(true)
+    }
+    if !handled {
+        let owned = clone(client.rx_payload(m.t, start, len))
+        dispatch_packet(mut m, take owned, until)?
+    }
+    Ok(false)
+}
+
 /// Polls for the next event on any channel, buffering per-channel queues with backpressure.
 pub fn poll(mut m: Mux, until: Until) -> Result[ChannelEvent, client.Failure] waits {
     if m.closed {
         return Error(Closed)
     }
     m.closed = true
+    let mut no_sink: Bytes = list.new()
     loop {
         if let Some(idx) = next_ready_index(m) {
             let next_cursor = idx + 1
@@ -822,17 +881,19 @@ pub fn poll(mut m: Mux, until: Until) -> Result[ChannelEvent, client.Failure] wa
                 return Ok(take ev)
             }
         }
-        let b = client.incoming(mut m.t, until)?
-        dispatch_packet(mut m, take b, until)?
+        let (start, len) = client.incoming_into(mut m.t, until)?
+        let _ = dispatch_rx(mut m, start, len, None, mut no_sink, 0, until)?
     }
 }
 
-/// Polls exclusively for events on `id`, leaving other channels' events buffered in their queues.
-pkg fn poll_channel(
+/// Polls exclusively for events on `id`, appending channel data directly into `out` up to `max_bytes`.
+pkg fn poll_channel_into(
     mut m: Mux,
     id: ChannelId,
+    mut out: Bytes,
+    max_bytes: u64,
     until: Until,
-) -> Result[ChannelEvent, client.Failure] waits {
+) -> Result[Option[ChannelEvent], client.Failure] waits {
     if m.closed {
         return Error(Closed)
     }
@@ -845,11 +906,14 @@ pkg fn poll_channel(
         if has_ready_event(m.channels[idx]) {
             if let Some(take ev) = pop_event_from(mut m, idx, until)? {
                 m.closed = false
-                return Ok(take ev)
+                return Ok(Some(take ev))
             }
         }
-        let b = client.incoming(mut m.t, until)?
-        dispatch_packet(mut m, take b, until)?
+        let (start, len) = client.incoming_into(mut m.t, until)?
+        if dispatch_rx(mut m, start, len, Some(id), mut out, max_bytes, until)? {
+            m.closed = false
+            return Ok(None)
+        }
     }
 }
 

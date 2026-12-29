@@ -21,7 +21,8 @@ pkg type Transport {
     rekey_count: u64,
     pending: List[Bytes],
     body: Bytes,
-    packet: Bytes
+    packet: Bytes,
+    rx_body: Bytes
 }
 
 const TX_FLUSH_BYTES: u64 = 262144
@@ -77,17 +78,25 @@ pkg fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
     send_packet(mut t, b, until)
 }
 
-fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+fn read_packet_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failure] waits {
     flush_tx(mut t, until)?
     fill(mut t.io, 4, until)?
     let size = frame_size(t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + 4))?
     fill(mut t.io, size, until)?
-    let msg = unpack(mut t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + size))?
+    let (
+        start,
+        len,
+    ) = unpack_into(mut t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + size), mut t.rx_body)?
     t.io.at += size
-    if msg[0] == 1 {
+    if t.rx_body[start] == 1 {
         return Error(Disconnected)
     }
-    Ok(take msg)
+    Ok((start, len))
+}
+
+fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+    let (start, len) = read_packet_into(mut t, until)?
+    Ok(clone(list.slice(t.rx_body, start, start + len)))
 }
 
 fn version(mut io: Stream, until: Until) -> Result[Bytes, Failure] waits {
@@ -448,30 +457,46 @@ pkg fn renew(mut t: Transport, until: Until) -> Result[(), Failure] waits {
     Ok(())
 }
 
-pkg fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+pkg fn rx_payload(t: Transport, start: u64, len: u64) -> View[Bytes] in t {
+    list.slice(t.rx_body, start, start + len)
+}
+
+pkg fn incoming_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failure] waits {
     loop {
         renew(mut t, until)?
-        let b = match list.pop(mut t.pending) {
-            Some(take saved) => take saved,
-            None => read_packet(mut t, until)?,
+        let (start, len) = match list.pop(mut t.pending) {
+            Some(take saved) => {
+                t.rx_body = take saved
+                (0u64, list.len(t.rx_body))
+            },
+            None => read_packet_into(mut t, until)?,
         }
-        match b[0] {
+        let tag = t.rx_body[start]
+        match tag {
             20 => {
-                exchange(mut t, b, until)?
+                let peer = clone(list.slice(t.rx_body, start, start + len))
+                exchange(mut t, peer, until)?
             },
             2 => {
+                let b = list.slice(t.rx_body, start, start + len)
                 let mut i = 1u64
                 let _ = field(b, mut i)?
                 end(b, i)?
             },
             4 => {
+                let b = list.slice(t.rx_body, start, start + len)
                 let mut i = 1u64
                 let _ = byte(b, mut i)?
                 let _ = field(b, mut i)?
                 let _ = field(b, mut i)?
                 end(b, i)?
             },
-            _ => return Ok(take b),
+            _ => return Ok((start, len)),
         }
     }
+}
+
+pkg fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+    let (start, len) = incoming_into(mut t, until)?
+    Ok(clone(list.slice(t.rx_body, start, start + len)))
 }

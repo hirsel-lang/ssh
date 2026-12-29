@@ -303,6 +303,7 @@ pub fn handshake(
         pending: list.new(),
         body: list.new(),
         packet: list.new(),
+        rx_body: list.new(),
     )
     exchange(mut t, b"", until)?
     Ok(Handshake(transport: take t))

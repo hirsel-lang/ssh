@@ -885,23 +885,36 @@ fn take_write_req(mut inflight: List[u32], id: u32) -> bool {
     false
 }
 
-fn flush_tx_nonblocking(
+fn compact_tx(mut tx_buf: Bytes, mut tx_at: u64) {
+    let held = list.len(tx_buf) - tx_at
+    if held == 0 {
+        list.clear(mut tx_buf)
+        tx_at = 0
+    } else if tx_at >= 65536 {
+        list.copy_within(mut tx_buf, tx_at, 0, held)
+        list.truncate(mut tx_buf, held)
+        tx_at = 0
+    }
+}
+
+fn flush_tx(
     mut m: mux.Mux,
     channel: mux.ChannelId,
     mut tx_buf: Bytes,
     mut tx_at: u64,
+    flush_tail: bool,
     until: Until,
 ) -> Result[bool, SftpError] waits {
     let n = list.len(tx_buf)
-    while tx_at < n {
+    while tx_at < n && (flush_tail || n - tx_at >= 32768) {
         let wrote = mux.write(mut m, channel, list.slice(tx_buf, tx_at, n), until) ?=> |e| Ssh(e)
         if wrote == 0 {
+            compact_tx(mut tx_buf, mut tx_at)
             return Ok(false)
         }
         tx_at += wrote
     }
-    list.clear(mut tx_buf)
-    tx_at = 0
+    compact_tx(mut tx_buf, mut tx_at)
     Ok(true)
 }
 
@@ -994,63 +1007,72 @@ pub fn get_pipelined(
     let mut eof_seen = false
     let mut eof_offset = int.U64_MAX
     let mut max_written = 0u64
-    let mut tx_buf: Bytes = list.new()
+    let mut tx_buf: Bytes = list.with_capacity(4096)
     let mut tx_at = 0u64
     let mut first_err: Option[SftpError] = None
+    let refill_at = window / 2
     loop {
         if option.is_some(first_err) {
             break
         }
-        let mut can_send = match flush_tx_nonblocking(
-            mut m,
-            s.channel,
-            mut tx_buf,
-            mut tx_at,
-            until,
-        ) {
+        let mut can_send = match flush_tx(mut m, s.channel, mut tx_buf, mut tx_at, true, until) {
             Ok(done) => done,
             Error(e) => {
                 first_err = Some(e)
                 break
             },
         }
-        while can_send && list.len(inflight) < window {
-            let next_range = match pop_valid_retry(mut retries, eof_seen, eof_offset) {
-                Some(r) => Some(r),
-                None => {
-                    if !eof_seen && next_offset < eof_offset {
-                        let off = next_offset
-                        next_offset += int.widen(chunk_bytes)
-                        Some((off, chunk_bytes))
-                    } else {
-                        None
+        if can_send && list.len(inflight) <= refill_at {
+            while can_send && list.len(inflight) < window {
+                let next_range = match pop_valid_retry(mut retries, eof_seen, eof_offset) {
+                    Some(r) => Some(r),
+                    None => {
+                        if !eof_seen && next_offset < eof_offset {
+                            let off = next_offset
+                            next_offset += int.widen(chunk_bytes)
+                            Some((off, chunk_bytes))
+                        } else {
+                            None
+                        }
+                    },
+                }
+                let Some((req_off, req_len)) = next_range else {
+                    break
+                }
+                let id = next_req_id(mut s)
+                let payload_len = 1u64 + 4 + 4 + list.len(h.raw) + 8 + 4
+                if payload_len > MAX_SFTP_PACKET {
+                    first_err = Some(TooLarge)
+                    break
+                }
+                list.put_word_be(mut tx_buf, (int.narrow(payload_len) : u32))
+                list.push(mut tx_buf, FXP_READ)
+                list.put_word_be(mut tx_buf, id)
+                ssh.put_string(mut tx_buf, h.raw)
+                list.put_word_be(mut tx_buf, req_off)
+                list.put_word_be(mut tx_buf, req_len)
+                list.push(mut inflight, ReadReq(id, offset: req_off, len: req_len))
+                if list.len(tx_buf) - tx_at >= 32768 {
+                    can_send = match flush_tx(
+                        mut m,
+                        s.channel,
+                        mut tx_buf,
+                        mut tx_at,
+                        false,
+                        until,
+                    ) {
+                        Ok(done) => done,
+                        Error(e) => {
+                            first_err = Some(e)
+                            break
+                        },
                     }
-                },
+                }
             }
-            let Some((req_off, req_len)) = next_range else {
-                break
-            }
-            let id = next_req_id(mut s)
-            let mut req = begin_packet(FXP_READ)
-            list.put_word_be(mut req, id)
-            ssh.put_string(mut req, h.raw)
-            list.put_word_be(mut req, req_off)
-            list.put_word_be(mut req, req_len)
-            tx_buf = match finish_packet(take req) {
-                Ok(take p) => take p,
-                Error(e) => {
+            if option.is_none(first_err) && can_send && tx_at < list.len(tx_buf) {
+                if let Error(e) = flush_tx(mut m, s.channel, mut tx_buf, mut tx_at, true, until) {
                     first_err = Some(e)
-                    break
-                },
-            }
-            tx_at = 0
-            list.push(mut inflight, ReadReq(id, offset: req_off, len: req_len))
-            can_send = match flush_tx_nonblocking(mut m, s.channel, mut tx_buf, mut tx_at, until) {
-                Ok(done) => done,
-                Error(e) => {
-                    first_err = Some(e)
-                    break
-                },
+                }
             }
         }
         if option.is_some(first_err) {
@@ -1200,61 +1222,70 @@ pub fn put_pipelined(
     let mut read_buf: Bytes = list.with_capacity(chunk)
     let mut offset = 0u64
     let mut src_eof = false
-    let mut tx_buf: Bytes = list.new()
+    let mut tx_buf: Bytes = list.with_capacity(chunk + 4096)
     let mut tx_at = 0u64
     let mut first_err: Option[SftpError] = None
+    let refill_at = window / 2
     loop {
         if option.is_some(first_err) {
             break
         }
-        let mut can_send = match flush_tx_nonblocking(
-            mut m,
-            s.channel,
-            mut tx_buf,
-            mut tx_at,
-            until,
-        ) {
+        let mut can_send = match flush_tx(mut m, s.channel, mut tx_buf, mut tx_at, true, until) {
             Ok(done) => done,
             Error(e) => {
                 first_err = Some(e)
                 break
             },
         }
-        while can_send && !src_eof && list.len(inflight) < window {
-            list.clear(mut read_buf)
-            let got = match std.file.read_at(mut src, offset, mut read_buf) {
-                Ok(n) => n,
-                Error(_) => {
-                    first_err = Some(Protocol("local file read failed"))
+        if can_send && !src_eof && list.len(inflight) <= refill_at {
+            while can_send && !src_eof && list.len(inflight) < window {
+                list.clear(mut read_buf)
+                let got = match std.file.read_at(mut src, offset, mut read_buf) {
+                    Ok(n) => n,
+                    Error(_) => {
+                        first_err = Some(Protocol("local file read failed"))
+                        break
+                    },
+                }
+                if got == 0 {
+                    src_eof = true
                     break
-                },
+                }
+                let id = next_req_id(mut s)
+                let payload_len = 1u64 + 4 + 4 + list.len(h.raw) + 8 + 4 + got
+                if payload_len > MAX_SFTP_PACKET {
+                    first_err = Some(TooLarge)
+                    break
+                }
+                list.put_word_be(mut tx_buf, (int.narrow(payload_len) : u32))
+                list.push(mut tx_buf, FXP_WRITE)
+                list.put_word_be(mut tx_buf, id)
+                ssh.put_string(mut tx_buf, h.raw)
+                list.put_word_be(mut tx_buf, offset)
+                ssh.put_string(mut tx_buf, read_buf)
+                list.push(mut inflight, id)
+                offset += got
+                if list.len(tx_buf) - tx_at >= 32768 {
+                    can_send = match flush_tx(
+                        mut m,
+                        s.channel,
+                        mut tx_buf,
+                        mut tx_at,
+                        false,
+                        until,
+                    ) {
+                        Ok(done) => done,
+                        Error(e) => {
+                            first_err = Some(e)
+                            break
+                        },
+                    }
+                }
             }
-            if got == 0 {
-                src_eof = true
-                break
-            }
-            let id = next_req_id(mut s)
-            let mut req = begin_packet(FXP_WRITE)
-            list.put_word_be(mut req, id)
-            ssh.put_string(mut req, h.raw)
-            list.put_word_be(mut req, offset)
-            ssh.put_string(mut req, read_buf)
-            tx_buf = match finish_packet(take req) {
-                Ok(take p) => take p,
-                Error(e) => {
+            if option.is_none(first_err) && can_send && tx_at < list.len(tx_buf) {
+                if let Error(e) = flush_tx(mut m, s.channel, mut tx_buf, mut tx_at, true, until) {
                     first_err = Some(e)
-                    break
-                },
-            }
-            tx_at = 0
-            list.push(mut inflight, id)
-            offset += got
-            can_send = match flush_tx_nonblocking(mut m, s.channel, mut tx_buf, mut tx_at, until) {
-                Ok(done) => done,
-                Error(e) => {
-                    first_err = Some(e)
-                    break
-                },
+                }
             }
         }
         if option.is_some(first_err) {

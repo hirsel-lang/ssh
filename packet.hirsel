@@ -120,8 +120,7 @@ fn advance(mut d: Direction, size: u64) -> Result[(), Failure] {
     Ok(())
 }
 
-fn write_body(mut body: Bytes, head: Bytes, data: Bytes, size: u64, padding: Bytes) {
-    list.clear(mut body)
+fn append_body(mut body: Bytes, head: Bytes, data: Bytes, size: u64, padding: Bytes) {
     list.reserve(mut body, 4 + size)
     let length: u32 = int.narrow(size)
     list.put_word_be(mut body, length)
@@ -131,7 +130,7 @@ fn write_body(mut body: Bytes, head: Bytes, data: Bytes, size: u64, padding: Byt
     list.append(mut body, padding)
 }
 
-fn frame(
+fn frame_append(
     mut d: Direction,
     random: Random,
     head: Bytes,
@@ -160,9 +159,9 @@ fn frame(
     let pad_start = d.pad_at
     d.pad_at += pad
     let padding = list.slice(d.pad_pool, pad_start, pad_start + pad)
-    if let Some(c) = view d.cipher {
-        write_body(mut body, head, data, size, padding)
-        list.clear(mut packet)
+    let wire_bytes = if let Some(c) = view d.cipher {
+        list.clear(mut body)
+        append_body(mut body, head, data, size, padding)
         let length = list.slice(body, 0, 4)
         list.reserve(mut packet, size + 20)
         list.append(mut packet, length)
@@ -175,10 +174,24 @@ fn frame(
             mut packet,
         )
             ?=> |_| Integrity
+        size + 20
     } else {
-        write_body(mut packet, head, data, size, padding)
+        append_body(mut packet, head, data, size, padding)
+        4 + size
     }
-    advance(mut d, list.len(packet))
+    advance(mut d, wire_bytes)
+}
+
+fn frame(
+    mut d: Direction,
+    random: Random,
+    head: Bytes,
+    data: Bytes,
+    mut body: Bytes,
+    mut packet: Bytes,
+) -> Result[(), Failure] {
+    list.clear(mut packet)
+    frame_append(mut d, random, head, data, mut body, mut packet)
 }
 
 fn frame_size(d: Direction, header: Bytes) -> Result[u64, Failure] {

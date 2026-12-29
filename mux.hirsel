@@ -670,11 +670,11 @@ pub fn writable(m: Mux, id: ChannelId) -> u64 noalloc {
     channel_writable(m.channels[idx])
 }
 
-/// Sends at most one packet on channel `id`. Never blocks waiting for WINDOW_ADJUST.
-pub fn write(
+fn write_one(
     mut m: Mux,
     id: ChannelId,
     data: Bytes,
+    flush_now: bool,
     until: Until,
 ) -> Result[u64, client.Failure] waits {
     if m.closed {
@@ -701,10 +701,43 @@ pub fn write(
     let mut head = addressed(94, peer)
     let size: u32 = int.narrow(n)
     list.put_word_be(mut head, size)
-    client.send_data(mut m.t, head, list.slice(data, 0, n), until)?
+    if flush_now {
+        client.send_data(mut m.t, head, list.slice(data, 0, n), until)?
+    } else {
+        client.queue_data(mut m.t, head, list.slice(data, 0, n), until)?
+    }
     m.channels[idx].credit -= n
     m.closed = false
     Ok(n)
+}
+
+/// Sends at most one packet on channel `id`. Never blocks waiting for WINDOW_ADJUST.
+pub fn write(
+    mut m: Mux,
+    id: ChannelId,
+    data: Bytes,
+    until: Until,
+) -> Result[u64, client.Failure] waits {
+    write_one(mut m, id, data, true, until)
+}
+
+pkg fn write_buffered(
+    mut m: Mux,
+    id: ChannelId,
+    data: Bytes,
+    until: Until,
+) -> Result[u64, client.Failure] waits {
+    write_one(mut m, id, data, false, until)
+}
+
+pkg fn flush(mut m: Mux, until: Until) -> Result[(), client.Failure] waits {
+    if m.closed {
+        return Error(Closed)
+    }
+    m.closed = true
+    client.flush_tx(mut m.t, until)?
+    m.closed = false
+    Ok(())
 }
 
 pub fn send_eof(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] waits {

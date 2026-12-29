@@ -24,6 +24,29 @@ pkg type Transport {
     packet: Bytes
 }
 
+const TX_FLUSH_BYTES: u64 = 262144
+
+pkg fn flush_tx(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+    if list.len(t.packet) != 0 {
+        write_to(mut t.io, t.packet, until)?
+        list.clear(mut t.packet)
+    }
+    Ok(())
+}
+
+pkg fn queue_data(
+    mut t: Transport,
+    head: Bytes,
+    data: Bytes,
+    until: Until,
+) -> Result[(), Failure] waits {
+    frame_append(mut t.tx, t.random, head, data, mut t.body, mut t.packet)?
+    if list.len(t.packet) >= TX_FLUSH_BYTES {
+        flush_tx(mut t, until)?
+    }
+    Ok(())
+}
+
 pkg fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] waits {
     send_data(mut t, b, b"", until)
 }
@@ -34,8 +57,8 @@ pkg fn send_data(
     data: Bytes,
     until: Until,
 ) -> Result[(), Failure] waits {
-    frame(mut t.tx, t.random, head, data, mut t.body, mut t.packet)?
-    write_to(mut t.io, t.packet, until)
+    queue_data(mut t, head, data, until)?
+    flush_tx(mut t, until)
 }
 
 pkg fn set_rekey_bytes(mut t: Transport, limit: u64) {
@@ -55,6 +78,7 @@ pkg fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
 }
 
 fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+    flush_tx(mut t, until)?
     fill(mut t.io, 4, until)?
     let size = frame_size(t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + 4))?
     fill(mut t.io, size, until)?
@@ -334,6 +358,7 @@ fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, F
 }
 
 pkg fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] waits {
+    flush_tx(mut t, until)?
     let initial = list.len(t.id) == 0
     let preferences = preference(t.policy)
     let ours = proposal(t.random, initial, preferences)

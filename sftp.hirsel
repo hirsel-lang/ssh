@@ -907,14 +907,19 @@ fn flush_tx(
 ) -> Result[bool, SftpError] waits {
     let n = list.len(tx_buf)
     while tx_at < n && (flush_tail || n - tx_at >= 32768) {
-        let wrote = mux.write(mut m, channel, list.slice(tx_buf, tx_at, n), until) ?=> |e| Ssh(e)
+        let wrote = mux.write_buffered(mut m, channel, list.slice(tx_buf, tx_at, n), until)
+            ?=> |e| Ssh(e)
         if wrote == 0 {
             compact_tx(mut tx_buf, mut tx_at)
+            mux.flush(mut m, until) ?=> |e| Ssh(e)
             return Ok(false)
         }
         tx_at += wrote
     }
     compact_tx(mut tx_buf, mut tx_at)
+    if flush_tail {
+        mux.flush(mut m, until) ?=> |e| Ssh(e)
+    }
     Ok(true)
 }
 
@@ -1069,7 +1074,7 @@ pub fn get_pipelined(
                     }
                 }
             }
-            if option.is_none(first_err) && can_send && tx_at < list.len(tx_buf) {
+            if option.is_none(first_err) && can_send {
                 if let Error(e) = flush_tx(mut m, s.channel, mut tx_buf, mut tx_at, true, until) {
                     first_err = Some(e)
                 }
@@ -1282,7 +1287,7 @@ pub fn put_pipelined(
                     }
                 }
             }
-            if option.is_none(first_err) && can_send && tx_at < list.len(tx_buf) {
+            if option.is_none(first_err) && can_send {
                 if let Error(e) = flush_tx(mut m, s.channel, mut tx_buf, mut tx_at, true, until) {
                     first_err = Some(e)
                 }

@@ -1,12 +1,23 @@
+fn fe_eq(x: Fe, y: Fe) -> bool {
+    x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d
+}
+
+fn fe_words(x: Fe) -> Inline[u64, 4] {
+    [x.a, x.b, x.c, x.d]
+}
+
 fn check_square(a: Fe) {
-    assert(fe_sq(a).w == fe_mul(a, a).w)
+    assert(fe_eq(fe_sq(a), fe_mul(a, a)))
+    assert(fe_eq(fe_canonical(fe_mul_small(a, 121665)), fe_canonical(fe_mul(a, A24_FE))))
+    assert(fe_eq(fe_canonical(fe_mul_small(a, 9)), fe_canonical(fe_mul(a, NINE_FE))))
     let encoded = fe_to_bytes(a)
+    let words = fe_words(a)
     let mut raw: Inline[u8, 32] = [0; 32]
     for i in 0u64 .. 32 {
-        raw[i] = int.truncate(a.w[i / 8] >> ((i % 8) * 8))
+        raw[i] = int.truncate(words[i / 8] >> ((i % 8) * 8))
         assert(encoded[i] == raw[i])
     }
-    assert(fe_from_le(raw).w == a.w)
+    assert(fe_eq(fe_from_le(raw), a))
 }
 
 @test
@@ -16,15 +27,17 @@ fn square_and_encoding() -> Result[(), ()] {
     let max = 0xffffffffffffffffu64
     for top in [0x7fffffffffffffffu64, max] {
         for low in [0u64, 1u64, max - 19, max - 18, max - 1, max] {
-            check_square(Fe(w: [low, max, max, top]))
+            check_square(Fe(a: low, b: max, c: max, d: top))
         }
     }
     let mut rng = std.rand.new(0x7748, 1)
     for _ in 0u64 .. 256 {
-        let mut a = ZERO_FE
-        for i in 0u64 .. 4 {
-            a.w[i] = std.rand.next(mut rng)
-        }
+        let a = Fe(
+            a: std.rand.next(mut rng),
+            b: std.rand.next(mut rng),
+            c: std.rand.next(mut rng),
+            d: std.rand.next(mut rng),
+        )
         check_square(a)
     }
     Ok(())

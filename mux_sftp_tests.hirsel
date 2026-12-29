@@ -629,7 +629,7 @@ fn dual_channel_server(take listener: Listener, r: Random, clock: Clock) -> Inli
 }
 
 @test
-fn test1_concurrent_dual_channel_non_deadlock(tasks: Tasks) -> Result[(), ()] waits {
+fn dual_channels_stream_without_deadlock(tasks: Tasks) -> Result[(), ()] waits {
     let (world, clock) = std.sim.world.new(11, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1144,10 +1144,8 @@ fn sftp_server_task(
     (take file_data, posix_renames, plain_renames)
 }
 
-// --- Test 2: Mid-stream rekey (64 KiB threshold) under 2 MiB pipelined SFTP put + get ---
-
 @test
-fn test2_mid_stream_rekey_under_pipelined_sftp(tasks: Tasks) -> Result[(), ()] waits {
+fn mid_stream_rekey_preserves_pipelined_sftp(tasks: Tasks) -> Result[(), ()] waits {
     let (world, clock) = std.sim.world.new(21, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1203,10 +1201,8 @@ fn test2_mid_stream_rekey_under_pipelined_sftp(tasks: Tasks) -> Result[(), ()] w
     Ok(())
 }
 
-// --- Test 3: Out-of-order & 11 KiB short-read SFTP server + fragmentation ---
-
 @test
-fn test3_out_of_order_short_read_and_fragmented_sftp(tasks: Tasks) -> Result[(), ()] waits {
+fn out_of_order_short_read_and_fragmented_sftp(tasks: Tasks) -> Result[(), ()] waits {
     let (world, clock) = std.sim.world.new(31, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1309,7 +1305,7 @@ fn late_packet_server(take listener: Listener, r: Random) -> u64 waits {
 }
 
 @test
-fn test4_channel_id_reuse_and_late_packet_guard(tasks: Tasks) -> Result[(), ()] waits {
+fn channel_close_blocks_id_reuse_and_late_packets(tasks: Tasks) -> Result[(), ()] waits {
     let (world, clock) = std.sim.world.new(41, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1410,7 +1406,7 @@ fn direct_tcpip_server(take listener: Listener, r: Random) waits {
 }
 
 @test
-fn test5_direct_tcpip_roundtrip_and_refused_connect(tasks: Tasks) -> Result[(), ()] waits {
+fn direct_tcpip_roundtrip_and_refused_open(tasks: Tasks) -> Result[(), ()] waits {
     let (world, clock) = std.sim.world.new(51, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1460,10 +1456,8 @@ fn test5_direct_tcpip_roundtrip_and_refused_connect(tasks: Tasks) -> Result[(), 
     Ok(())
 }
 
-// --- Test 6: SFTP metadata, readdir, read_at/write_at, and posix-rename capability guard ---
-
 @test
-fn test6_sftp_ops_and_posix_rename_capability(tasks: Tasks) -> Result[(), ()] waits {
+fn sftp_operations_and_posix_rename_guard(tasks: Tasks) -> Result[(), ()] waits {
     for advertise_posix in [true, false] {
         let (world, clock) = std.sim.world.new(61, 0, 0)
         let (network, port) = provide.net(bytes 1048576)
@@ -1647,7 +1641,7 @@ fn mixed_mux_server(take listener: Listener, r: Random) waits {
 }
 
 @test
-fn test7_sftp_alongside_exec_and_packet_limit(tasks: Tasks) -> Result[(), ()] waits {
+fn sftp_oversized_reply_preserves_concurrent_exec(tasks: Tasks) -> Result[(), ()] waits {
     let (world, clock) = std.sim.world.new(71, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)

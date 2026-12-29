@@ -188,14 +188,20 @@ fn packet_padding_and_limits() -> Result[(), ()] {
     Ok(())
 }
 
-// Sent packets against the separate portable AES-GCM in std, with an independent counter.
+// Sent packets opened with an independently sealed AES-GCM key and independent counter.
 @test
 fn sent_packets_match_reference() -> Result[(), ()] {
     let random = provide.random(7)
     let data = counting(MAX_PACKET)
     for width in [16u64, 32u64] {
         let key = counting(width)
-        let mut d = result.unwrap(protected(clone(key), hex_bytes("a0a1a2a3fffffffffffffffd")))
+        let (alg, uses) = if width == 32 {
+            (Aes256Gcm, "aead(aes256-gcm)")
+        } else {
+            (Aes128Gcm, "aead(aes128-gcm)")
+        }
+        let ref_key = result.unwrap(secret.seal(clone(key), uses))
+        let mut d = result.unwrap(protected(take key, hex_bytes("a0a1a2a3fffffffffffffffd")))
         let mut body: Bytes = list.new()
         let mut packet: Bytes = list.new()
         let mut counter = 0xfffffffffffffffdu64
@@ -208,13 +214,14 @@ fn sent_packets_match_reference() -> Result[(), ()] {
             let mut nonce = hex_bytes("a0a1a2a3")
             list.put_word_be(mut nonce, counter)
             let mut opened: Bytes = list.with_capacity(list.len(packet))
-            result
-                .unwrap(std.tls_aead.aes_gcm_open_to(
-                mut opened,
-                key,
-                nonce,
+            let _ = result
+                .unwrap(secret.aead_open(
+                ref_key,
+                alg,
+                Public(take nonce),
                 clear,
                 list.slice(packet, 4, list.len(packet)),
+                mut opened,
             ))
             let pad: u64 = int.widen(opened[0])
             assert(int.widen(size) == list.len(opened) && list.len(opened) % 16 == 0 && pad >= 4)

@@ -22,17 +22,19 @@ jobs:
     with:
       seed: bootstrap-58019dfa
       seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
+      tests: |-
+        . --grant Tasks
       required: |-
         hirsel.ai/ssh@1/laws/openssh_security_key_binding
         hirsel.ai/ssh@1/client/agreement_and_encoding
         hirsel.ai/ssh@1/mux/mux_credit_overflow_and_environment
-        hirsel.ai/ssh@1/mux_tests/test1_concurrent_dual_channel_non_deadlock
-        hirsel.ai/ssh@1/mux_tests/test2_mid_stream_rekey_under_pipelined_sftp
-        hirsel.ai/ssh@1/mux_tests/test3_out_of_order_short_read_and_fragmented_sftp
-        hirsel.ai/ssh@1/mux_tests/test4_channel_id_reuse_and_late_packet_guard
-        hirsel.ai/ssh@1/mux_tests/test5_direct_tcpip_roundtrip_and_refused_connect
-        hirsel.ai/ssh@1/mux_tests/test6_sftp_ops_and_posix_rename_capability
-        hirsel.ai/ssh@1/mux_tests/test7_sftp_alongside_exec_and_packet_limit
+        hirsel.ai/ssh@1/mux_tests/dual_channels_stream_without_deadlock
+        hirsel.ai/ssh@1/mux_tests/mid_stream_rekey_preserves_pipelined_sftp
+        hirsel.ai/ssh@1/mux_tests/out_of_order_short_read_and_fragmented_sftp
+        hirsel.ai/ssh@1/mux_tests/channel_close_blocks_id_reuse_and_late_packets
+        hirsel.ai/ssh@1/mux_tests/direct_tcpip_roundtrip_and_refused_open
+        hirsel.ai/ssh@1/mux_tests/sftp_operations_and_posix_rename_guard
+        hirsel.ai/ssh@1/mux_tests/sftp_oversized_reply_preserves_concurrent_exec
         hirsel.ai/ssh@1/client/gcm_frames
         hirsel.ai/ssh@1/client/initial_negotiation
         hirsel.ai/ssh@1/client/openssh_identity
@@ -68,7 +70,7 @@ jobs:
         hirsel.ai/ssh@1/curve/rfc7748_section_5_2
         hirsel.ai/ssh@1/curve/square_and_encoding
         hirsel.ai/ssh@1/laws/hashed_host_fields
-      floors: '{".":32}'
+      floors: '{". --grant Tasks":45}'
       corpus: |-
         . --exact hirsel.ai/ssh@1/laws/openssh_security_key_binding
       corpus-required: |-

@@ -5,7 +5,7 @@ pub fn main(
     argv: Args,
     key: Secret[Bytes],
     out: Stdout,
-) -> Result[(), ssh.client.Failure] waits {
+) -> Result[(), ssh.client.Failure] {
     let until = At(c, host.mono_ns(c) + 60000000000)
     let user = option.unwrap(args.get(argv, 0))
     let mode = option.unwrap(args.get(argv, 1))

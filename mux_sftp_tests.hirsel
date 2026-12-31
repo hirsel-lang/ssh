@@ -62,12 +62,12 @@ fn pattern_bytes(n: u64, seed: u8) -> Bytes {
     out
 }
 
-fn drive_clock(take input: std.sim.world.World) waits {
+fn drive_clock(take input: std.sim.world.World) {
     let mut world = take input
     std.sim.world.run(mut world)
 }
 
-fn serve_sim_net(tasks: Tasks, network: Net, clock: Clock, take port: Served[NetOp]) waits {
+fn serve_sim_net(tasks: Tasks, network: Net, clock: Clock, take port: Served[NetOp]) {
     let link = std
         .sim
         .net
@@ -116,7 +116,7 @@ type PeerConn {
     rx_dir: PeerDir
 }
 
-fn peer_fill(mut c: PeerConn, need: u64, until: Until) -> Result[(), ()] waits {
+fn peer_fill(mut c: PeerConn, need: u64, until: Until) -> Result[(), ()] {
     let held = list.len(c.buf) - c.at
     if held >= need {
         return Ok(())
@@ -141,7 +141,7 @@ fn peer_fill(mut c: PeerConn, need: u64, until: Until) -> Result[(), ()] waits {
     Ok(())
 }
 
-fn peer_has_input(mut c: PeerConn, clock: Clock) -> bool waits {
+fn peer_has_input(mut c: PeerConn, clock: Clock) -> bool {
     if list.len(c.buf) > c.at {
         return true
     }
@@ -151,7 +151,7 @@ fn peer_has_input(mut c: PeerConn, clock: Clock) -> bool waits {
     }
 }
 
-fn peer_send(mut c: PeerConn, payload: Bytes, until: Until) -> Result[(), ()] waits {
+fn peer_send(mut c: PeerConn, payload: Bytes, until: Until) -> Result[(), ()] {
     let n = list.len(payload)
     let pad = if option.is_none(c.tx_dir.key) {
         4 + (8 - (n + 9) % 8) % 8
@@ -188,7 +188,7 @@ fn peer_send(mut c: PeerConn, payload: Bytes, until: Until) -> Result[(), ()] wa
     Ok(())
 }
 
-fn peer_recv_raw(mut c: PeerConn, until: Until) -> Result[Bytes, ()] waits {
+fn peer_recv_raw(mut c: PeerConn, until: Until) -> Result[Bytes, ()] {
     peer_fill(mut c, 4, until)?
     let len32: u32 = list.word_be(c.buf, c.at)
     let n: u64 = int.widen(len32)
@@ -280,7 +280,7 @@ fn peer_do_kex(
     client_kexinit: Bytes,
     initial: bool,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let server_kexinit = peer_kex_proposal(c.random, initial)
     peer_send(mut c, server_kexinit, until)?
     let init = peer_recv_raw(mut c, until)?
@@ -336,7 +336,7 @@ fn peer_handshake_and_auth(
     take socket: Socket,
     random: Random,
     until: Until,
-) -> Result[PeerConn, ()] waits {
+) -> Result[PeerConn, ()] {
     let (take rx, take tx) = net.split(take socket)
     let server_ver = clone(b"SSH-2.0-HirselTest")
     let mut banner = clone(server_ver)
@@ -384,7 +384,7 @@ fn peer_handshake_and_auth(
     Ok(take c)
 }
 
-fn peer_recv(mut c: PeerConn, until: Until) -> Result[Bytes, ()] waits {
+fn peer_recv(mut c: PeerConn, until: Until) -> Result[Bytes, ()] {
     loop {
         let pkt = peer_recv_raw(mut c, until)?
         if pkt[0] == 20 {
@@ -405,7 +405,7 @@ fn peer_send_open_ok(
     window: u32,
     max_pkt: u32,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 91u8)
     list.put_word_be(mut b, recipient)
@@ -420,7 +420,7 @@ fn peer_send_open_fail(
     recipient: u32,
     reason: u32,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 92u8)
     list.put_word_be(mut b, recipient)
@@ -435,7 +435,7 @@ fn peer_send_window(
     recipient: u32,
     inc: u32,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 93u8)
     list.put_word_be(mut b, recipient)
@@ -448,7 +448,7 @@ fn peer_send_data(
     recipient: u32,
     data: Bytes,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut b: Bytes = list.with_capacity(9 + list.len(data))
     list.push(mut b, 94u8)
     list.put_word_be(mut b, recipient)
@@ -456,14 +456,14 @@ fn peer_send_data(
     peer_send(mut c, b, until)
 }
 
-fn peer_send_eof(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] waits {
+fn peer_send_eof(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 96u8)
     list.put_word_be(mut b, recipient)
     peer_send(mut c, b, until)
 }
 
-fn peer_send_close(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] waits {
+fn peer_send_close(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 97u8)
     list.put_word_be(mut b, recipient)
@@ -475,7 +475,7 @@ fn peer_send_exit_status(
     recipient: u32,
     code: u32,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 98u8)
     list.put_word_be(mut b, recipient)
@@ -485,14 +485,14 @@ fn peer_send_exit_status(
     peer_send(mut c, b, until)
 }
 
-fn peer_send_success(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] waits {
+fn peer_send_success(mut c: PeerConn, recipient: u32, until: Until) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 99u8)
     list.put_word_be(mut b, recipient)
     peer_send(mut c, b, until)
 }
 
-fn connect_client_mux(n: Net, addr: Addr, r: Random, c: Clock, until: Until) -> mux.Mux waits {
+fn connect_client_mux(n: Net, addr: Addr, r: Random, c: Clock, until: Until) -> mux.Mux {
     let sock = result.unwrap(host.connect(n, addr, until))
     let signer = result
         .unwrap(client.ed25519_signer(make_ed25519_key(CLIENT_SEED_HEX, CLIENT_PK_HEX)))
@@ -511,7 +511,7 @@ fn connect_client_mux(n: Net, addr: Addr, r: Random, c: Clock, until: Until) -> 
 
 // --- Test 1: Concurrent dual-channel non-deadlock (4 MiB stdout on ch0 + 4 MiB stdin on ch1) ---
 
-fn dual_channel_server(take listener: Listener, r: Random, clock: Clock) -> Inline[u8, 32] waits {
+fn dual_channel_server(take listener: Listener, r: Random, clock: Clock) -> Inline[u8, 32] {
     let mut l = take listener
     let (sock, _) = result.unwrap(host.accept(mut l, Never))
     let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
@@ -629,7 +629,7 @@ fn dual_channel_server(take listener: Listener, r: Random, clock: Clock) -> Inli
 }
 
 @test
-fn dual_channels_stream_without_deadlock(tasks: Tasks) -> Result[(), ()] waits {
+fn dual_channels_stream_without_deadlock(tasks: Tasks) -> Result[(), ()] {
     let (world, clock) = std.sim.world.new(11, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -748,7 +748,7 @@ fn sftp_send_bytes(
     raw: Bytes,
     fragment: u64,
     until: Until,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let n = list.len(raw)
     let mut at = 0u64
     let step = if fragment > 0 {
@@ -802,7 +802,7 @@ fn sftp_server_task(
     r: Random,
     clock: Clock,
     take cfg: SftpPeerCfg,
-) -> (Bytes, u64, u64) waits {
+) -> (Bytes, u64, u64) {
     let mut l = take listener
     let (sock, _) = result.unwrap(host.accept(mut l, Never))
     let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
@@ -1145,7 +1145,7 @@ fn sftp_server_task(
 }
 
 @test
-fn mid_stream_rekey_preserves_pipelined_sftp(tasks: Tasks) -> Result[(), ()] waits {
+fn mid_stream_rekey_preserves_pipelined_sftp(tasks: Tasks) -> Result[(), ()] {
     let (world, clock) = std.sim.world.new(21, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1202,7 +1202,7 @@ fn mid_stream_rekey_preserves_pipelined_sftp(tasks: Tasks) -> Result[(), ()] wai
 }
 
 @test
-fn out_of_order_short_read_and_fragmented_sftp(tasks: Tasks) -> Result[(), ()] waits {
+fn out_of_order_short_read_and_fragmented_sftp(tasks: Tasks) -> Result[(), ()] {
     let (world, clock) = std.sim.world.new(31, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1248,7 +1248,7 @@ fn out_of_order_short_read_and_fragmented_sftp(tasks: Tasks) -> Result[(), ()] w
 
 // --- Test 4: Channel ID reuse / late-packet guard & close symmetry ---
 
-fn late_packet_server(take listener: Listener, r: Random) -> u64 waits {
+fn late_packet_server(take listener: Listener, r: Random) -> u64 {
     let mut l = take listener
     let (sock, _) = result.unwrap(host.accept(mut l, Never))
     let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
@@ -1305,7 +1305,7 @@ fn late_packet_server(take listener: Listener, r: Random) -> u64 waits {
 }
 
 @test
-fn channel_close_blocks_id_reuse_and_late_packets(tasks: Tasks) -> Result[(), ()] waits {
+fn channel_close_blocks_id_reuse_and_late_packets(tasks: Tasks) -> Result[(), ()] {
     let (world, clock) = std.sim.world.new(41, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1361,7 +1361,7 @@ fn channel_close_blocks_id_reuse_and_late_packets(tasks: Tasks) -> Result[(), ()
 
 // --- Test 5: direct-tcpip round-trip & refused connect (no channel leak, Mux stays usable) ---
 
-fn direct_tcpip_server(take listener: Listener, r: Random) waits {
+fn direct_tcpip_server(take listener: Listener, r: Random) {
     let mut l = take listener
     let (sock, _) = result.unwrap(host.accept(mut l, Never))
     let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
@@ -1406,7 +1406,7 @@ fn direct_tcpip_server(take listener: Listener, r: Random) waits {
 }
 
 @test
-fn direct_tcpip_roundtrip_and_refused_open(tasks: Tasks) -> Result[(), ()] waits {
+fn direct_tcpip_roundtrip_and_refused_open(tasks: Tasks) -> Result[(), ()] {
     let (world, clock) = std.sim.world.new(51, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)
@@ -1457,7 +1457,7 @@ fn direct_tcpip_roundtrip_and_refused_open(tasks: Tasks) -> Result[(), ()] waits
 }
 
 @test
-fn sftp_operations_and_posix_rename_guard(tasks: Tasks) -> Result[(), ()] waits {
+fn sftp_operations_and_posix_rename_guard(tasks: Tasks) -> Result[(), ()] {
     for advertise_posix in [true, false] {
         let (world, clock) = std.sim.world.new(61, 0, 0)
         let (network, port) = provide.net(bytes 1048576)
@@ -1553,7 +1553,7 @@ fn sftp_operations_and_posix_rename_guard(tasks: Tasks) -> Result[(), ()] waits 
 
 // --- Test 7: SFTP alongside concurrent exec channel + oversized SFTP packet cap ---
 
-fn mixed_mux_server(take listener: Listener, r: Random) waits {
+fn mixed_mux_server(take listener: Listener, r: Random) {
     let mut l = take listener
     let (sock, _) = result.unwrap(host.accept(mut l, Never))
     let mut c = result.unwrap(peer_handshake_and_auth(take sock, r, Never))
@@ -1641,7 +1641,7 @@ fn mixed_mux_server(take listener: Listener, r: Random) waits {
 }
 
 @test
-fn sftp_oversized_reply_preserves_concurrent_exec(tasks: Tasks) -> Result[(), ()] waits {
+fn sftp_oversized_reply_preserves_concurrent_exec(tasks: Tasks) -> Result[(), ()] {
     let (world, clock) = std.sim.world.new(71, 0, 0)
     let (network, port) = provide.net(bytes 1048576)
     let driver = task.spawn(tasks, bytes 262144, take world, drive_clock)

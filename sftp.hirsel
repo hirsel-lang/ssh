@@ -347,7 +347,7 @@ fn consume_packet(mut s: Sftp, end: u64) {
     compact_rx(mut s)
 }
 
-fn pump_channel_once(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] waits {
+fn pump_channel_once(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] {
     let held = list.len(s.rx) - s.rx_at
     let cap = MAX_RX_BUFFER - held
     let ev = mux.poll_channel_into(mut m, s.channel, mut s.rx, cap, until) ?=> |e| Ssh(e)
@@ -374,7 +374,7 @@ fn wait_packet_range(
     mut s: Sftp,
     mut m: mux.Mux,
     until: Until,
-) -> Result[(u64, u64), SftpError] waits {
+) -> Result[(u64, u64), SftpError] {
     if s.closed {
         return Error(Ssh(Closed))
     }
@@ -391,7 +391,7 @@ fn send_framed(
     mut m: mux.Mux,
     packet: Bytes,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     if s.closed {
         return Error(Ssh(Closed))
     }
@@ -408,7 +408,7 @@ fn send_framed(
     Ok(())
 }
 
-fn send_tx(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] waits {
+fn send_tx(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] {
     finish_tx(mut s)?
     if s.closed {
         return Error(Ssh(Closed))
@@ -431,7 +431,7 @@ fn expect_reply_range(
     mut m: mux.Mux,
     req_id: u32,
     until: Until,
-) -> Result[(u8, u64, u64), SftpError] waits {
+) -> Result[(u8, u64, u64), SftpError] {
     let (start, end) = wait_packet_range(mut s, mut m, until)?
     let header_res: Result[u8, SftpError] = {
         let pkt = list.slice(s.rx, start, end)
@@ -458,7 +458,7 @@ fn expect_ok_status(
     mut m: mux.Mux,
     req_id: u32,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     let (tag, start, end) = expect_reply_range(mut s, mut m, req_id, until)?
     let res: Result[(), SftpError] = if tag != FXP_STATUS {
         Error(Protocol("expected sftp status"))
@@ -485,7 +485,7 @@ fn expect_attrs(
     mut m: mux.Mux,
     req_id: u32,
     until: Until,
-) -> Result[Attrs, SftpError] waits {
+) -> Result[Attrs, SftpError] {
     let (tag, start, end) = expect_reply_range(mut s, mut m, req_id, until)?
     let res: Result[Attrs, SftpError] = {
         let pkt = list.slice(s.rx, start, end)
@@ -516,7 +516,7 @@ fn expect_handle(
     mut m: mux.Mux,
     req_id: u32,
     until: Until,
-) -> Result[Handle, SftpError] waits {
+) -> Result[Handle, SftpError] {
     let (tag, start, end) = expect_reply_range(mut s, mut m, req_id, until)?
     let res: Result[Handle, SftpError] = {
         let pkt = list.slice(s.rx, start, end)
@@ -585,7 +585,7 @@ fn parse_version_reply(reply: Bytes) -> Result[bool, SftpError] {
 }
 
 /// Opens the `"sftp"` subsystem channel on `m` and negotiates SFTP v3.
-pub fn open_client(mut m: mux.Mux, until: Until) -> Result[Sftp, SftpError] waits {
+pub fn open_client(mut m: mux.Mux, until: Until) -> Result[Sftp, SftpError] {
     let channel = mux.open_subsystem(mut m, "sftp", until) ?=> |e| Ssh(e)
     let mut s = Sftp(
         channel,
@@ -623,7 +623,7 @@ pub fn open_client(mut m: mux.Mux, until: Until) -> Result[Sftp, SftpError] wait
     Ok(take s)
 }
 
-pub fn close(take s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] waits {
+pub fn close(take s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError] {
     let active = take s
     if active.closed {
         return Ok(())
@@ -637,7 +637,7 @@ pub fn stat(
     mut m: mux.Mux,
     path: String,
     until: Until,
-) -> Result[Attrs, SftpError] waits {
+) -> Result[Attrs, SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_STAT)
@@ -652,7 +652,7 @@ pub fn lstat(
     mut m: mux.Mux,
     path: String,
     until: Until,
-) -> Result[Attrs, SftpError] waits {
+) -> Result[Attrs, SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_LSTAT)
@@ -669,7 +669,7 @@ pub fn open(
     flags: List[OpenFlags],
     attrs: Attrs,
     until: Until,
-) -> Result[Handle, SftpError] waits {
+) -> Result[Handle, SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_OPEN)
@@ -689,7 +689,7 @@ pub fn read_at(
     len: u32,
     mut out: Bytes,
     until: Until,
-) -> Result[u64, SftpError] waits {
+) -> Result[u64, SftpError] {
     if int.widen(len) > MAX_SFTP_DATA {
         return Error(TooLarge)
     }
@@ -746,7 +746,7 @@ pub fn write_at(
     offset: u64,
     data: Bytes,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     if list.len(data) > MAX_SFTP_DATA {
         return Error(TooLarge)
     }
@@ -765,7 +765,7 @@ pub fn close_handle(
     mut m: mux.Mux,
     take h: Handle,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     let owned = take h
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_CLOSE)
@@ -780,7 +780,7 @@ pub fn readdir(
     mut m: mux.Mux,
     path: String,
     until: Until,
-) -> Result[List[DirEntry], SftpError] waits {
+) -> Result[List[DirEntry], SftpError] {
     validate_path(path)?
     let open_id = next_req_id(mut s)
     begin_tx(mut s, FXP_OPENDIR)
@@ -897,7 +897,7 @@ pub fn rename(
     to: String,
     replace: bool,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     validate_path(from)?
     validate_path(to)?
     if replace && !s.posix_rename {
@@ -927,7 +927,7 @@ pub fn remove(
     mut m: mux.Mux,
     path: String,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_REMOVE)
@@ -943,7 +943,7 @@ pub fn mkdir(
     path: String,
     attrs: Attrs,
     until: Until,
-) -> Result[(), SftpError] waits {
+) -> Result[(), SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_MKDIR)
@@ -1016,7 +1016,7 @@ fn flush_tx(
     mut tx_at: u64,
     flush_tail: bool,
     until: Until,
-) -> Result[bool, SftpError] waits {
+) -> Result[bool, SftpError] {
     let n = list.len(tx_buf)
     while tx_at < n && (flush_tail || n - tx_at >= 32768) {
         let wrote = mux.write_buffered(mut m, channel, list.slice(tx_buf, tx_at, n), until)
@@ -1076,7 +1076,7 @@ fn write_read_data_reply(
     start: u64,
     req: ReadReq,
     mut dst: HostFile,
-) -> Result[u64, SftpError] waits {
+) -> Result[u64, SftpError] {
     let mut at = start
     let data = read_bytes(pkt, mut at)?
     check_end(pkt, at)?
@@ -1102,7 +1102,7 @@ pub fn get_pipelined(
     chunk_bytes: u32,
     mut dst: HostFile,
     until: Until,
-) -> Result[u64, SftpError] waits {
+) -> Result[u64, SftpError] {
     validate_path(path)?
     if window_chunks == 0 || chunk_bytes == 0 {
         return Error(Protocol("invalid sftp pipeline window or chunk size"))
@@ -1331,7 +1331,7 @@ pub fn put_pipelined(
     window_chunks: u32,
     chunk_bytes: u32,
     until: Until,
-) -> Result[u64, SftpError] waits {
+) -> Result[u64, SftpError] {
     validate_path(path)?
     if window_chunks == 0 || chunk_bytes == 0 {
         return Error(Protocol("invalid sftp pipeline window or chunk size"))

@@ -17,7 +17,7 @@ pub fn agent(take socket: Socket) -> Agent {
     Agent(io: stream(take socket))
 }
 
-fn ask(mut a: Agent, request: Bytes, until: Until) -> Result[Bytes, Failure] waits {
+fn ask(mut a: Agent, request: Bytes, until: Until) -> Result[Bytes, Failure] {
     let mut packet: Bytes = list.new()
     ssh.put_string(mut packet, request)
     write_to(mut a.io, packet, until)?
@@ -34,7 +34,7 @@ fn ask(mut a: Agent, request: Bytes, until: Until) -> Result[Bytes, Failure] wai
 }
 
 /// Returns wire key blobs in agent order. The caller selects the identity.
-pub fn identities(mut a: Agent, until: Until) -> Result[List[Bytes], Failure] waits {
+pub fn identities(mut a: Agent, until: Until) -> Result[List[Bytes], Failure] {
     let reply = ask(mut a, message(11), until)?
     if reply[0] != 12 {
         return Error(AgentFailure)
@@ -63,7 +63,7 @@ pkg fn agent_sign(
     alg: String,
     data: Bytes,
     until: Until,
-) -> Result[Bytes, Failure] waits {
+) -> Result[Bytes, Failure] {
     let mut req = message(13)
     ssh.put_string(mut req, key)
     ssh.put_string(mut req, data)
@@ -196,7 +196,7 @@ fn authenticate(
     user: String,
     take signer: Signer,
     until: Until,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     let mut service = message(5)
     ssh.put_string(mut service, b"ssh-userauth")
     send_packet(mut t, service, until)?
@@ -270,7 +270,7 @@ pub fn connect(
     user: String,
     take signer: Signer,
     until: Until,
-) -> Result[Session, Failure] waits {
+) -> Result[Session, Failure] {
     login(handshake(take socket, random, clock, take policy, until)?, user, take signer, until)
 }
 
@@ -285,7 +285,7 @@ pub fn handshake(
     clock: Clock,
     take policy: hosts.Policy,
     until: Until,
-) -> Result[Handshake, Failure] waits {
+) -> Result[Handshake, Failure] {
     let mut io = stream(take socket)
     let server = version(mut io, until)?
     let mut t = Transport(
@@ -314,7 +314,7 @@ pub fn login(
     user: String,
     take signer: Signer,
     until: Until,
-) -> Result[Session, Failure] waits {
+) -> Result[Session, Failure] {
     let n = string.byte_len(user)
     if n == 0 || n > 255 || list.find_byte(string.as_bytes(user), 0, n, 0) != None {
         return Error(Protocol)

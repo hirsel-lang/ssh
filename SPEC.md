@@ -124,7 +124,7 @@ pub const MAX_SIG: u64 = 16384
 pub const USER_PRESENT: u8 = 1
 pub fn signed_data(namespace: String, hash: SshsigHash, msg: Bytes) -> Bytes
 pub fn sign(key: Secret[Bytes], random: Random, namespace: String, msg: Bytes, mut out: String) -> Result[u64, SshsigError]
-pub fn sign_agent(mut agent: client.Agent, blob: Bytes, namespace: String, msg: Bytes, mut out: String, until: Until) -> Result[u64, client.Failure] waits
+pub fn sign_agent(mut agent: client.Agent, blob: Bytes, namespace: String, msg: Bytes, mut out: String, until: Until) -> Result[u64, client.Failure]
 pub fn parse(armored_or_binary: Bytes) -> Result[Sshsig, SshsigError]
 pub fn verify(sig: Sshsig, namespace: String, msg: Bytes) -> Result[Verified, SshsigError]
 ```

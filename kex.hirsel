@@ -27,7 +27,7 @@ pkg type Transport {
 
 const TX_FLUSH_BYTES: u64 = 262144
 
-pkg fn flush_tx(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+pkg fn flush_tx(mut t: Transport, until: Until) -> Result[(), Failure] {
     if list.len(t.packet) != 0 {
         write_to(mut t.io, t.packet, until)?
         list.clear(mut t.packet)
@@ -40,7 +40,7 @@ pkg fn queue_data(
     head: Bytes,
     data: Bytes,
     until: Until,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     frame_append(mut t.tx, t.random, head, data, mut t.body, mut t.packet)?
     if list.len(t.packet) >= TX_FLUSH_BYTES {
         flush_tx(mut t, until)?
@@ -48,7 +48,7 @@ pkg fn queue_data(
     Ok(())
 }
 
-pkg fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] waits {
+pkg fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failure] {
     send_data(mut t, b, b"", until)
 }
 
@@ -57,7 +57,7 @@ pkg fn send_data(
     head: Bytes,
     data: Bytes,
     until: Until,
-) -> Result[(), Failure] waits {
+) -> Result[(), Failure] {
     queue_data(mut t, head, data, until)?
     flush_tx(mut t, until)
 }
@@ -70,7 +70,7 @@ pkg fn rekey_count(t: Transport) -> u64 {
     t.rekey_count
 }
 
-pkg fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+pkg fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] {
     let mut b = message(1)
     list.put_word_be(mut b, 11u32)
     ssh.put_string(mut b, b"")
@@ -78,7 +78,7 @@ pkg fn disconnect(mut t: Transport, until: Until) -> Result[(), Failure] waits {
     send_packet(mut t, b, until)
 }
 
-fn read_packet_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failure] waits {
+fn read_packet_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failure] {
     flush_tx(mut t, until)?
     fill(mut t.io, 4, until)?
     let size = frame_size(t.rx, list.slice(t.io.buffer, t.io.at, t.io.at + 4))?
@@ -94,12 +94,12 @@ fn read_packet_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failur
     Ok((start, len))
 }
 
-fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+fn read_packet(mut t: Transport, until: Until) -> Result[Bytes, Failure] {
     let (start, len) = read_packet_into(mut t, until)?
     Ok(clone(list.slice(t.rx_body, start, start + len)))
 }
 
-fn version(mut io: Stream, until: Until) -> Result[Bytes, Failure] waits {
+fn version(mut io: Stream, until: Until) -> Result[Bytes, Failure] {
     write_to(mut io, string.as_bytes("\(VERSION)\r\n"), until)?
     let mut line: Bytes = list.with_capacity(255)
     let mut skipped = 0u64
@@ -336,7 +336,7 @@ fn direction(k: Bytes, h: Bytes, id: Bytes, label: u8, size: u64) -> Result[Dire
     protected(derive(k, h, id, label + 2, size), derive(k, h, id, label, 12))
 }
 
-fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, Failure] waits {
+fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, Failure] {
     let mut batch: List[Bytes] = list.new()
     let mut size = 0u64
     for p in t.pending {
@@ -366,7 +366,7 @@ fn server_init(mut t: Transport, initial: bool, until: Until) -> Result[Bytes, F
     }
 }
 
-pkg fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] waits {
+pkg fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failure] {
     flush_tx(mut t, until)?
     let initial = list.len(t.id) == 0
     let preferences = preference(t.policy)
@@ -448,7 +448,7 @@ pkg fn exchange(mut t: Transport, peer: Bytes, until: Until) -> Result[(), Failu
     Ok(())
 }
 
-pkg fn renew(mut t: Transport, until: Until) -> Result[(), Failure] waits {
+pkg fn renew(mut t: Transport, until: Until) -> Result[(), Failure] {
     if t.tx.traffic >= t.rekey_bytes
         || t.rx.traffic >= t.rekey_bytes
         || host.mono_ns(t.clock) - t.started >= 3600000000000 {
@@ -461,7 +461,7 @@ pkg fn rx_payload(t: Transport, start: u64, len: u64) -> View[Bytes] in t {
     list.slice(t.rx_body, start, start + len)
 }
 
-pkg fn incoming_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failure] waits {
+pkg fn incoming_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failure] {
     loop {
         renew(mut t, until)?
         let (start, len) = match list.pop(mut t.pending) {
@@ -496,7 +496,7 @@ pkg fn incoming_into(mut t: Transport, until: Until) -> Result[(u64, u64), Failu
     }
 }
 
-pkg fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] waits {
+pkg fn incoming(mut t: Transport, until: Until) -> Result[Bytes, Failure] {
     let (start, len) = incoming_into(mut t, until)?
     Ok(clone(list.slice(t.rx_body, start, start + len)))
 }

@@ -347,7 +347,7 @@ pub fn sign_agent(
     msg: Bytes,
     mut out: String,
     until: Until,
-) -> Result[u64, client.Failure] waits {
+) -> Result[u64, client.Failure] {
     if string.byte_len(namespace) == 0 {
         return Error(Protocol)
     }

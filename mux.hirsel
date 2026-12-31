@@ -202,7 +202,7 @@ fn has_ready_event(ch: Channel) -> bool noalloc {
         || (ch.pending_writable && !ch.local_eof && !ch.local_close && !ch.peer_close)
 }
 
-fn ack_rx(mut m: Mux, idx: u64, consumed: u64, until: Until) -> Result[(), client.Failure] waits {
+fn ack_rx(mut m: Mux, idx: u64, consumed: u64, until: Until) -> Result[(), client.Failure] {
     if consumed == 0 {
         return Ok(())
     }
@@ -229,7 +229,7 @@ fn pop_event_from(
     mut m: Mux,
     idx: u64,
     until: Until,
-) -> Result[Option[ChannelEvent], client.Failure] waits {
+) -> Result[Option[ChannelEvent], client.Failure] {
     if m.channels[idx].pending_writable
         && !m.channels[idx].local_eof
         && !m.channels[idx].local_close
@@ -272,7 +272,7 @@ fn channel_request(
     b: Bytes,
     mut i: u64,
     until: Until,
-) -> Result[(), client.Failure] waits {
+) -> Result[(), client.Failure] {
     let name = client.field(b, mut i)?
     let want = client.byte(b, mut i)? != 0
     if m.channels[idx].local_close || m.channels[idx].peer_close {
@@ -317,7 +317,7 @@ fn dispatch_packet(
     mut m: Mux,
     take packet: Bytes,
     until: Until,
-) -> Result[(), client.Failure] waits {
+) -> Result[(), client.Failure] {
     let mut b = take packet
     let mut i = 1u64
     match b[0] {
@@ -398,7 +398,7 @@ fn open_channel_raw(
     id: ChannelId,
     req: Bytes,
     until: Until,
-) -> Result[u32, client.Failure] waits {
+) -> Result[u32, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -462,7 +462,7 @@ fn await_channel_reply(
     mut m: Mux,
     id: ChannelId,
     until: Until,
-) -> Result[(), client.Failure] waits {
+) -> Result[(), client.Failure] {
     m.closed = true
     let mut no_sink: Bytes = list.new()
     loop {
@@ -502,7 +502,7 @@ fn await_channel_reply(
 fn open_session_channel(
     mut m: Mux,
     until: Until,
-) -> Result[(ChannelId, u32), client.Failure] waits {
+) -> Result[(ChannelId, u32), client.Failure] {
     let id = alloc_id(mut m)?
     let mut req = client.message(90)
     ssh.put_string(mut req, b"session")
@@ -519,7 +519,7 @@ pub fn open_exec(
     command: String,
     env: List[(String, String)],
     until: Until,
-) -> Result[ChannelId, client.Failure] waits {
+) -> Result[ChannelId, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -551,7 +551,7 @@ pub fn open_subsystem(
     mut m: Mux,
     name: String,
     until: Until,
-) -> Result[ChannelId, client.Failure] waits {
+) -> Result[ChannelId, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -579,7 +579,7 @@ pub fn open_direct_tcpip(
     orig_host: String,
     orig_port: u16,
     until: Until,
-) -> Result[ChannelId, client.Failure] waits {
+) -> Result[ChannelId, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -639,7 +639,7 @@ fn write_one(
     data: Bytes,
     flush_now: bool,
     until: Until,
-) -> Result[u64, client.Failure] waits {
+) -> Result[u64, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -682,7 +682,7 @@ pub fn write(
     id: ChannelId,
     data: Bytes,
     until: Until,
-) -> Result[u64, client.Failure] waits {
+) -> Result[u64, client.Failure] {
     write_one(mut m, id, data, true, until)
 }
 
@@ -691,11 +691,11 @@ pkg fn write_buffered(
     id: ChannelId,
     data: Bytes,
     until: Until,
-) -> Result[u64, client.Failure] waits {
+) -> Result[u64, client.Failure] {
     write_one(mut m, id, data, false, until)
 }
 
-pkg fn flush(mut m: Mux, until: Until) -> Result[(), client.Failure] waits {
+pkg fn flush(mut m: Mux, until: Until) -> Result[(), client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -705,7 +705,7 @@ pkg fn flush(mut m: Mux, until: Until) -> Result[(), client.Failure] waits {
     Ok(())
 }
 
-pub fn send_eof(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] waits {
+pub fn send_eof(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -725,7 +725,7 @@ pub fn send_eof(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Fa
     Ok(())
 }
 
-pub fn close_channel(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] waits {
+pub fn close_channel(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -850,7 +850,7 @@ fn dispatch_rx(
     mut sink: Bytes,
     sink_cap: u64,
     until: Until,
-) -> Result[bool, client.Failure] waits {
+) -> Result[bool, client.Failure] {
     let (
         handled,
         sunk,
@@ -867,7 +867,7 @@ fn dispatch_rx(
 }
 
 /// Polls for the next event on any channel, buffering per-channel queues with backpressure.
-pub fn poll(mut m: Mux, until: Until) -> Result[ChannelEvent, client.Failure] waits {
+pub fn poll(mut m: Mux, until: Until) -> Result[ChannelEvent, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -899,7 +899,7 @@ pkg fn poll_channel_into(
     mut out: Bytes,
     max_bytes: u64,
     until: Until,
-) -> Result[Option[ChannelEvent], client.Failure] waits {
+) -> Result[Option[ChannelEvent], client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -924,7 +924,7 @@ pkg fn poll_channel_into(
 }
 
 /// Requests fresh traffic keys without dropping or reordering in-flight channel messages.
-pub fn rekey(mut m: Mux, until: Until) -> Result[(), client.Failure] waits {
+pub fn rekey(mut m: Mux, until: Until) -> Result[(), client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -935,7 +935,7 @@ pub fn rekey(mut m: Mux, until: Until) -> Result[(), client.Failure] waits {
 }
 
 /// Closes remaining open channels and sends SSH_MSG_DISCONNECT.
-pub fn close(take m: Mux, until: Until) -> Result[(), client.Failure] waits {
+pub fn close(take m: Mux, until: Until) -> Result[(), client.Failure] {
     let mut active = take m
     if active.closed {
         return Ok(())

@@ -430,12 +430,7 @@ fn peer_send_open_fail(
     peer_send(mut c, b, until)
 }
 
-fn peer_send_window(
-    mut c: PeerConn,
-    recipient: u32,
-    inc: u32,
-    until: Until,
-) -> Result[(), ()] {
+fn peer_send_window(mut c: PeerConn, recipient: u32, inc: u32, until: Until) -> Result[(), ()] {
     let mut b: Bytes = list.new()
     list.push(mut b, 93u8)
     list.put_word_be(mut b, recipient)
@@ -443,12 +438,7 @@ fn peer_send_window(
     peer_send(mut c, b, until)
 }
 
-fn peer_send_data(
-    mut c: PeerConn,
-    recipient: u32,
-    data: Bytes,
-    until: Until,
-) -> Result[(), ()] {
+fn peer_send_data(mut c: PeerConn, recipient: u32, data: Bytes, until: Until) -> Result[(), ()] {
     let mut b: Bytes = list.with_capacity(9 + list.len(data))
     list.push(mut b, 94u8)
     list.put_word_be(mut b, recipient)

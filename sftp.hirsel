@@ -370,11 +370,7 @@ fn pump_channel_once(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), Sf
     }
 }
 
-fn wait_packet_range(
-    mut s: Sftp,
-    mut m: mux.Mux,
-    until: Until,
-) -> Result[(u64, u64), SftpError] {
+fn wait_packet_range(mut s: Sftp, mut m: mux.Mux, until: Until) -> Result[(u64, u64), SftpError] {
     if s.closed {
         return Error(Ssh(Closed))
     }
@@ -386,12 +382,7 @@ fn wait_packet_range(
     }
 }
 
-fn send_framed(
-    mut s: Sftp,
-    mut m: mux.Mux,
-    packet: Bytes,
-    until: Until,
-) -> Result[(), SftpError] {
+fn send_framed(mut s: Sftp, mut m: mux.Mux, packet: Bytes, until: Until) -> Result[(), SftpError] {
     if s.closed {
         return Error(Ssh(Closed))
     }
@@ -560,7 +551,7 @@ fn validate_path(path: String) -> Result[(), SftpError] {
 }
 
 fn parse_version_reply(reply: Bytes) -> Result[bool, SftpError] {
-    if reply[0] != FXP_VERSION {
+    if list.is_empty(reply) || reply[0] != FXP_VERSION {
         return Error(Protocol("expected sftp version reply"))
     }
     let mut at = 1u64
@@ -632,12 +623,7 @@ pub fn close(take s: Sftp, mut m: mux.Mux, until: Until) -> Result[(), SftpError
     Ok(())
 }
 
-pub fn stat(
-    mut s: Sftp,
-    mut m: mux.Mux,
-    path: String,
-    until: Until,
-) -> Result[Attrs, SftpError] {
+pub fn stat(mut s: Sftp, mut m: mux.Mux, path: String, until: Until) -> Result[Attrs, SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_STAT)
@@ -647,12 +633,7 @@ pub fn stat(
     expect_attrs(mut s, mut m, id, until)
 }
 
-pub fn lstat(
-    mut s: Sftp,
-    mut m: mux.Mux,
-    path: String,
-    until: Until,
-) -> Result[Attrs, SftpError] {
+pub fn lstat(mut s: Sftp, mut m: mux.Mux, path: String, until: Until) -> Result[Attrs, SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_LSTAT)
@@ -922,12 +903,7 @@ pub fn rename(
     expect_ok_status(mut s, mut m, id, until)
 }
 
-pub fn remove(
-    mut s: Sftp,
-    mut m: mux.Mux,
-    path: String,
-    until: Until,
-) -> Result[(), SftpError] {
+pub fn remove(mut s: Sftp, mut m: mux.Mux, path: String, until: Until) -> Result[(), SftpError] {
     validate_path(path)?
     let id = next_req_id(mut s)
     begin_tx(mut s, FXP_REMOVE)

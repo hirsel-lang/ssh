@@ -313,11 +313,7 @@ fn channel_request(
     Ok(())
 }
 
-fn dispatch_packet(
-    mut m: Mux,
-    take packet: Bytes,
-    until: Until,
-) -> Result[(), client.Failure] {
+fn dispatch_packet(mut m: Mux, take packet: Bytes, until: Until) -> Result[(), client.Failure] {
     let mut b = take packet
     let mut i = 1u64
     match b[0] {
@@ -458,11 +454,7 @@ fn open_channel_raw(
     }
 }
 
-fn await_channel_reply(
-    mut m: Mux,
-    id: ChannelId,
-    until: Until,
-) -> Result[(), client.Failure] {
+fn await_channel_reply(mut m: Mux, id: ChannelId, until: Until) -> Result[(), client.Failure] {
     m.closed = true
     let mut no_sink: Bytes = list.new()
     loop {
@@ -499,10 +491,7 @@ fn await_channel_reply(
     }
 }
 
-fn open_session_channel(
-    mut m: Mux,
-    until: Until,
-) -> Result[(ChannelId, u32), client.Failure] {
+fn open_session_channel(mut m: Mux, until: Until) -> Result[(ChannelId, u32), client.Failure] {
     let id = alloc_id(mut m)?
     let mut req = client.message(90)
     ssh.put_string(mut req, b"session")
@@ -547,11 +536,7 @@ pub fn open_exec(
 }
 
 /// Opens an RFC 4254 subsystem channel (such as `"sftp"`).
-pub fn open_subsystem(
-    mut m: Mux,
-    name: String,
-    until: Until,
-) -> Result[ChannelId, client.Failure] {
+pub fn open_subsystem(mut m: Mux, name: String, until: Until) -> Result[ChannelId, client.Failure] {
     if m.closed {
         return Error(Closed)
     }
@@ -677,12 +662,7 @@ fn write_one(
 }
 
 /// Sends at most one packet on channel `id`. Never blocks waiting for WINDOW_ADJUST.
-pub fn write(
-    mut m: Mux,
-    id: ChannelId,
-    data: Bytes,
-    until: Until,
-) -> Result[u64, client.Failure] {
+pub fn write(mut m: Mux, id: ChannelId, data: Bytes, until: Until) -> Result[u64, client.Failure] {
     write_one(mut m, id, data, true, until)
 }
 

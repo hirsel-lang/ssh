@@ -751,3 +751,90 @@ fn ss5_openssh_signing() -> Result[(), ()] {
     assert(out == ED_MSG_SIG && n == string.byte_len(ED_MSG_SIG))
     Ok(())
 }
+
+fn fuzz_authorized_key_bytes(raw: Bytes) -> Result[(), String] {
+    if let Ok(k) = ssh.parse_blob(raw) {
+        let mut re: Bytes = list.new()
+        let n = ssh.encode(k, mut re) ?=> |_| "re-encoding parsed key blob failed"
+        if n != list.len(re) || re != raw {
+            return Error("parse_blob -> encode did not roundtrip")
+        }
+        let mut fp = string.new()
+        let _ = ssh.fingerprint(k, mut fp) ?=> |_| "fingerprint of parsed key failed"
+        if !string.starts_with(fp, "SHA256:") {
+            return Error("fingerprint missing SHA256: prefix")
+        }
+    }
+    let mut b64 = string.new()
+    std.base64.encode(mut b64, raw)
+    for prefix in [
+        "ssh-ed25519 ",
+        "ecdsa-sha2-nistp256 ",
+        "ssh-rsa ",
+        "sk-ssh-ed25519@openssh.com ",
+    ] {
+        let line = "\(prefix)\(b64) fuzz@example"
+        if let Ok(k) = ssh.parse_line(line) {
+            let mut blob: Bytes = list.new()
+            let _ = ssh.encode(k, mut blob) ?=> |_| "encode after parse_line failed"
+            let reparsed = ssh.parse_blob(blob) ?=> |_| "re-parse encoded blob failed"
+            if reparsed != k {
+                return Error("parse_line -> encode -> parse_blob mismatch")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fuzz_authorized_keys_text(text: String) -> Result[(), String] {
+    let _ = ssh.parse_line(text)
+    let results = ssh.parse_lines(text)
+    for item in results {
+        if let Ok(k) = item {
+            let mut blob: Bytes = list.new()
+            let _ = ssh.encode(k, mut blob) ?=> |_| "encode after parse_lines failed"
+            let reparsed = ssh.parse_blob(blob) ?=> |_| "re-parse after parse_lines failed"
+            if reparsed != k {
+                return Error("parse_lines -> encode -> parse_blob mismatch")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn prop_authorized_keys_never_panics_and_roundtrips() -> Result[(), ()] {
+    let mut cfg = std.prop.config()
+    cfg.cases = 256
+    std.prop.check(cfg, std.prop.bytes_of(0, 96), fuzz_authorized_key_bytes)?
+    std.prop.check(cfg, std.prop.string_of(std.prop.ascii(), 0, 160), fuzz_authorized_keys_text)
+}
+
+fn fuzz_known_hosts_input(input: (String, String, u64)) -> Result[(), String] {
+    let (body, host_name, port_raw) = input
+    let port: u16 = int.narrow(port_raw)
+    for text in [
+        clone(
+            body,
+        ), "\(host_name) \(ED_LINE)\n\(body)", "@revoked \(host_name) \(ED_LINE)\n\(body)", "|1|invalid \(ED_LINE)\n\(body)",
+    ] {
+        if let Ok(policy) = hosts.known_hosts(text, host_name, port) {
+            if let Ok(()) = hosts.check(policy, b"not-a-valid-ssh-key-blob") {
+                return Error("known_hosts policy accepted invalid key blob")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn prop_known_hosts_never_panics_and_rejects_bad_blob() -> Result[(), ()] {
+    let mut cfg = std.prop.config()
+    cfg.cases = 200
+    let gen = std.prop.triple(
+        std.prop.string_of(std.prop.ascii(), 0, 160),
+        std.prop.string_of(std.prop.ascii(), 0, 32),
+        std.prop.u64_in(0, 65535),
+    )
+    std.prop.check(cfg, gen, fuzz_known_hosts_input)
+}

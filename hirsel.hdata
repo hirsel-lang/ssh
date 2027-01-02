@@ -31,6 +31,7 @@ pkg_v1.Package(
             ("transport_tests.hirsel", "client"),
             ("mux_laws.hirsel", "mux"),
             ("mux_sftp_tests.hirsel", "mux_tests"),
+            ("sftp_laws.hirsel", "sftp"),
         ],
         root_limit: Some(134217728),
         grants: [Tasks],

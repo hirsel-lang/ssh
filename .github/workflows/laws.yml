@@ -70,7 +70,10 @@ jobs:
         hirsel.ai/ssh@1/curve/rfc7748_section_5_2
         hirsel.ai/ssh@1/curve/square_and_encoding
         hirsel.ai/ssh@1/laws/hashed_host_fields
-      floors: '{". --grant Tasks":45}'
+        hirsel.ai/ssh@1/laws/prop_authorized_keys_never_panics_and_roundtrips
+        hirsel.ai/ssh@1/laws/prop_known_hosts_never_panics_and_rejects_bad_blob
+        hirsel.ai/ssh@1/sftp/prop_sftp_decoders_never_panic_and_attrs_roundtrip
+      floors: '{". --grant Tasks":48}'
       corpus: |-
         . --exact hirsel.ai/ssh@1/laws/openssh_security_key_binding
       corpus-required: |-

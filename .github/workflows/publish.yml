@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@7fbceed651772e4141ac75a70dead862bcbb3f34
         with:
           seed: bootstrap-de549aea
           sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
@@ -44,10 +44,10 @@ jobs:
           HDATA
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
       - name: Run the package tests
-        run: hirsel test . --all --frozen --rerun --test-timeout 300 -j 2
+        run: hirsel test . --all --frozen --rerun --grant Tasks --test-timeout 300 -j 2
       - name: Prepare release identity
         id: oidc
-        uses: hirsel-lang/.github/.github/actions/oidc-token-command@2539bbe784d09a2adb3938eebacefaf711d8a0f7
+        uses: hirsel-lang/.github/.github/actions/oidc-token-command@7fbceed651772e4141ac75a70dead862bcbb3f34
         with:
           environment: release
       - name: Publish the release

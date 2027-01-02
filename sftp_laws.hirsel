@@ -1,0 +1,82 @@
+fn to_u32(v: u64) -> u32 {
+    int.narrow(v)
+}
+
+fn flatten_attrs(
+    nested: ((Option[u64], Option[(u32, u32)]), (Option[u32], Option[(u32, u32)])),
+) -> (Option[u64], Option[(u32, u32)], Option[u32], Option[(u32, u32)]) {
+    let ((a, b), (c, d)) = nested
+    (a, b, c, d)
+}
+
+fn sftp_attrs_roundtrip(
+    raw: (Option[u64], Option[(u32, u32)], Option[u32], Option[(u32, u32)]),
+) -> Result[(), String] {
+    let (size, uid_gid, mode, times) = raw
+    let (uid, gid) = match uid_gid {
+        Some((u, g)) => (Some(u), Some(g)),
+        None => (None, None),
+    }
+    let (atime, mtime) = match times {
+        Some((a, m)) => (Some(a), Some(m)),
+        None => (None, None),
+    }
+    let attrs = Attrs(size, uid, gid, mode, atime, mtime)
+    let mut encoded: Bytes = list.new()
+    encode_attrs(mut encoded, attrs)
+    let mut at = 0u64
+    let decoded = decode_attrs(encoded, mut at) ?=> |_| "encoded attrs failed to decode"
+    if at != list.len(encoded) {
+        return Error("decode_attrs left trailing bytes")
+    }
+    if decoded != attrs {
+        return Error("decode_attrs did not roundtrip")
+    }
+    Ok(())
+}
+
+fn sftp_fuzz_packet(raw: Bytes) -> Result[(), String] {
+    let mut at = 0u64
+    let _ = decode_attrs(raw, mut at)
+    at = 0
+    let _ = parse_status(raw, mut at, None)
+    at = 0
+    let _ = parse_status(raw, mut at, Some(0u32))
+    let _ = parse_version_reply(raw)
+    if let Some(s) = string.view_utf8(raw) {
+        let valid = validate_path(clone(s))
+        let has_nul = list.contains(raw, 0u8)
+        if has_nul && result.is_ok(valid) {
+            return Error("validate_path accepted NUL byte")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn prop_sftp_decoders_never_panic_and_attrs_roundtrip() -> Result[(), ()] {
+    let mut cfg = std.prop.config()
+    cfg.cases = 256
+    std.prop.check(cfg, std.prop.bytes_of(0, 128), sftp_fuzz_packet)?
+    let opt_u32_pair = std
+        .prop
+        .option_of(std.prop.pair(
+        std.prop.map(std.prop.u64_in(0, 4294967295), to_u32),
+        std.prop.map(std.prop.u64_in(0, 4294967295), to_u32),
+    ))
+    let opt_u32_pair2 = std
+        .prop
+        .option_of(std.prop.pair(
+        std.prop.map(std.prop.u64_in(0, 4294967295), to_u32),
+        std.prop.map(std.prop.u64_in(0, 4294967295), to_u32),
+    ))
+    let opt_mode = std.prop.option_of(std.prop.map(std.prop.u64_in(0, 4294967295), to_u32))
+    let gen = std.prop.map(
+        std.prop.pair(
+            std.prop.pair(std.prop.option_of(std.prop.u64_in(0, 1000000000)), take opt_u32_pair),
+            std.prop.pair(take opt_mode, take opt_u32_pair2),
+        ),
+        flatten_attrs,
+    )
+    std.prop.check(cfg, gen, sftp_attrs_roundtrip)
+}

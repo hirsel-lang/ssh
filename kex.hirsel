@@ -35,12 +35,7 @@ pkg fn flush_tx(mut t: Transport, until: Until) -> Result[(), Failure] {
     Ok(())
 }
 
-pkg fn queue_data(
-    mut t: Transport,
-    head: Bytes,
-    data: Bytes,
-    until: Until,
-) -> Result[(), Failure] {
+pkg fn queue_data(mut t: Transport, head: Bytes, data: Bytes, until: Until) -> Result[(), Failure] {
     frame_append(mut t.tx, t.random, head, data, mut t.body, mut t.packet)?
     if list.len(t.packet) >= TX_FLUSH_BYTES {
         flush_tx(mut t, until)?
@@ -52,12 +47,7 @@ pkg fn send_packet(mut t: Transport, b: Bytes, until: Until) -> Result[(), Failu
     send_data(mut t, b, b"", until)
 }
 
-pkg fn send_data(
-    mut t: Transport,
-    head: Bytes,
-    data: Bytes,
-    until: Until,
-) -> Result[(), Failure] {
+pkg fn send_data(mut t: Transport, head: Bytes, data: Bytes, until: Until) -> Result[(), Failure] {
     queue_data(mut t, head, data, until)?
     flush_tx(mut t, until)
 }
